@@ -29,6 +29,6 @@ export function boardHtml(webview: any, context: any, token: string) {
       <details id="discussion-details" class="discussion-drawer" hidden><summary id="discussion-summary" aria-controls="discussion-list">查看讨论</summary><ul id="discussion-list" class="discussion-feed" aria-label="最近板块讨论" tabindex="0"></ul></details>
       <div id="discussion-status" class="discussion-status" role="status"></div>
     </div>
-    <div id="discussion-lane" aria-hidden="true" hidden></div>
+    <div id="discussion-lane" class="danmaku-stage" aria-hidden="true" hidden></div>
   </aside><p class="note">板块分类、行情及时间以数据源为准，可能延迟；板块之间可能包含相同成分股，成交额不宜直接相加。</p></main><script nonce="${nonce}" src="${asset('sector-board.js')}"></script></body></html>`;
 }

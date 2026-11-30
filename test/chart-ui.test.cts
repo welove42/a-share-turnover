@@ -30,7 +30,7 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
       tag: id,
       children: [],
       dataset,
-      style: {},
+      style: { setProperty(key, data) { this[key] = String(data); } },
       classList: { add() {} },
       hidden: false,
       setAttribute(key, data) {
@@ -44,8 +44,18 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
         this.children = items;
       },
       append(...items) {
-        for (const child of items) child.parentElement = this;
+        for (const child of items) { child.parentElement = this; child.insertedAt = now; }
         this.children.push(...items);
+      },
+      getBoundingClientRect() {
+        if (this.className !== 'danmaku-item') return { width: 900, left: 0, right: 900 };
+        const width = this.textContent.length * 12 + 20;
+        const left = 900 - (now - (this.insertedAt ?? now)) / 10;
+        return { width, left, right: left + width };
+      },
+      remove() {
+        if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+        this.parentElement = null;
       },
       dispatch(key, event = {}) {
         for (const fn of listeners.get(key) || []) fn({ target: value, preventDefault() {}, ...event });
@@ -172,17 +182,17 @@ test('弹幕按个股展示纯文本，隐藏及关闭立即停止，同一份�
   assert.match(get('comment-list').textContent, /<img onerror=alert\(1\)>.*东方财富股吧.*股友.*10:00/);
   assert.equal(get('local-comments').children[0].children.length, 0);
   assert.equal(get('local-comments').children[0].textContent, '东方财富股吧 · <img onerror=alert(1)>');
-  get('local-comments').children[0].dispatch('animationend');
+  p.advance(400);
   assert.match(get('local-comments').textContent, /第二条讨论/);
   p.receive({ type: 'select-mode', mode: 'eastmoney' });
   assert.equal(get('local-comments').hidden, true);
-  assert.match(get('web-comments').textContent, /第二条讨论/);
+  assert.ok(get('web-comments').children.length > 0);
   p.document.hidden = true;
   p.document.body.dispatch('visibilitychange');
   assert.equal(get('web-comments').children.length, 0);
   p.document.hidden = false;
   p.document.body.dispatch('visibilitychange');
-  assert.match(get('web-comments').textContent, /第二条讨论/);
+  assert.ok(get('web-comments').children.length > 0);
   const original = get('comment-list').textContent;
   p.receive({ ...state, symbol: 'sz000001', items: [] });
   p.receive({ ...state, token: 'wrong', items: [] });
@@ -192,6 +202,8 @@ test('弹幕按个股展示纯文本，隐藏及关闭立即停止，同一份�
   assert.equal(get('comment-details').hidden, true);
   assert.equal(p.messages.at(-1).action, 'set-comments');
   assert.equal(p.messages.at(-1).enabled, false);
+  p.advance(2000);
+  assert.equal(get('web-comments').children.length, 0, '关闭后计时器不能再次发出弹幕');
   p.receive({ ...state, enabled: false, items: [] });
   get('comment-toggle').click();
   assert.equal(p.messages.at(-1).enabled, true);
@@ -204,7 +216,7 @@ test('弹幕按个股展示纯文本，隐藏及关闭立即停止，同一份�
   p.receive({ ...state, unavailable: ['暂离的平台'] });
   assert.equal(get('web-comments').children[0], playing);
   assert.equal(get('comment-status').textContent, '暂离的平台暂不可用');
-  playing.dispatch('animationend');
+  p.advance(400);
   assert.match(get('web-comments').textContent, /第二条讨论/);
   p.receive({ ...state, supported: false });
   assert.equal(get('comment-controls').hidden, true);
@@ -229,6 +241,25 @@ test('股评正文、来源及作者单独排版，紧凑日期使用北京时�
   assert.equal(byline.children[2].tag, 'time');
   assert.equal(byline.children[2].getAttribute('datetime'), '2026-12-01T00:02:49+08:00');
   assert.equal(byline.children[2].title, '2026-12-01 00:02:49（北京时间）');
+});
+
+test('多条股评从三行错峰入场，同轨前条腾出距离后才继续发送', () => {
+  const p = page(), lane = p.nodes.get('local-comments');
+  const items = ['一', '二', '三', '四'].map((v) => ({ id: v, text: v.repeat(12), source: '股评' }));
+  p.receive({ type: 'comments', symbol: p.document.body.dataset.symbol, supported: true, enabled: true, items });
+  assert.equal(lane.children.length, 1);
+  p.advance(399);
+  assert.equal(lane.children.length, 1);
+  p.advance(1);
+  p.advance(400);
+  assert.deepEqual(lane.children.map(node => node.dataset.track), ['0','1','2']);
+  p.advance(400);
+  assert.equal(lane.children.length, 3);
+  p.advance(2400);
+  assert.equal(lane.children.length, 4);
+  const tail = lane.children.at(-1);
+  const prior = lane.children.find(node => node.dataset.track === tail.dataset.track);
+  assert.ok(tail.getBoundingClientRect().left - prior.getBoundingClientRect().right >= 20);
 });
 
 test('编辑器切换网页图表合并快速选择，重复选择不重载，连续刷新限频', () => {
@@ -294,10 +325,10 @@ test('弹幕控件缺失或初始化失败，主图仍就绪并显示日K', () =
 
 test('弹幕播放出错时切图应答仍到达宿主，后续日K仍绘制', () => {
   const p = page();
-  p.nodes.get('web-comments').replaceChildren = () => { throw new Error('弹幕轨道故障'); };
-  assert.throws(() => p.receive({ type: 'select-mode', mode: 'eastmoney' }), /弹幕轨道故障/);
-  assert.equal(p.messages.at(-1).mode, 'eastmoney');
-  assert.throws(() => p.receive({ type: 'select-mode', mode: 'daily' }), /弹幕轨道故障/);
+  p.nodes.get('local-comments').append = () => { throw new Error('弹幕轨道故障'); };
+  assert.throws(() => p.receive({ type: 'comments', symbol: p.document.body.dataset.symbol, supported: true, enabled: true,
+    items: [{ id: '1', text: '个股讨论', source: '股吧' }] }), /弹幕轨道故障/);
+  p.receive({ type: 'select-mode', mode: 'daily' });
   assert.equal(p.messages.at(-1).action, 'mode-ready');
   assert.equal(p.messages.at(-1).mode, 'daily');
   p.receive({ type: 'data', data: historyData(sampleBars) });

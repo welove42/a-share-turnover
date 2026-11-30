@@ -172,3 +172,56 @@ body.vscode-high-contrast .discussion-panel, body.vscode-high-contrast-light .di
   .discussion-track { border-color: ButtonText; }
   .discussion-track::before { background: ButtonText; forced-color-adjust: none; }
 }
+
+.danmaku-stage {
+  --danmaku-row-height: 24px;
+  position: relative;
+  block-size: calc(3 * var(--danmaku-row-height));
+  min-inline-size: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+.danmaku-stage:empty { block-size: 0; }
+.danmaku-stage[hidden] { display: none; }
+.danmaku-item {
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: 1px;
+  box-sizing: border-box;
+  inline-size: max-content;
+  padding: 0 8px;
+  border: 1px solid var(--vscode-contrastBorder, var(--vscode-widget-border, #80808055));
+  border-radius: 11px;
+  color: var(--vscode-editor-foreground, var(--vscode-foreground, #dbe1e8));
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editor-background, #232a32));
+  font: 12px/20px var(--vscode-font-family, system-ui, sans-serif);
+  white-space: nowrap;
+  animation: danmaku-pass 12s linear both;
+}
+.danmaku-item[data-track="1"] { inset-block-start: calc(var(--danmaku-row-height) + 1px); }
+.danmaku-item[data-track="2"] { inset-block-start: calc(2 * var(--danmaku-row-height) + 1px); }
+@keyframes danmaku-pass {
+  from { transform: translateX(var(--danmaku-start)); }
+  to { transform: translateX(-100%); }
+}
+.danmaku-stage:has(> .danmaku-still) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: var(--danmaku-row-height);
+  align-items: center;
+  justify-items: start;
+  block-size: auto;
+}
+.danmaku-item.danmaku-still {
+  position: static;
+  min-inline-size: 0;
+  max-inline-size: calc(100% - 12px);
+  margin-inline-start: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .danmaku-item { animation: none; }
+}

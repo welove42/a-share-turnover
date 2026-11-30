@@ -1,5 +1,6 @@
 import { sectorHeatmapWeight, selectSectorHeatmapRows, type SectorHeatmapMode } from '../../shared/sector-heatmap';
 import { discussionRows } from '../shared/discussion';
+import { DanmakuPlayer } from '../shared/danmaku';
 interface Row {
   code: string;
   name: string;
@@ -62,37 +63,15 @@ function line(row: Row) {
 let selectedCode = '';
 let discussionEnabled = false;
 interface DiscussionItem { text: string; author: string; source: string; time: string }
-let discussionItems: DiscussionItem[] = [];
-let playingDiscussion: DiscussionItem | undefined;
-const playedDiscussion = new Set<string>();
+let discussionPlayer: DanmakuPlayer | undefined;
 // 更新插件时保留的旧页面可能只有原来的行情详情。
 const hasDiscussion = ['detail-name', 'detail-quote', 'discussion-close', 'discussion-status',
   'discussion-lane', 'discussion-list', 'discussion-summary'].every(id => document.getElementById(id));
 const discussionToggle = hasDiscussion ? document.getElementById('discussion-toggle') as HTMLButtonElement | null : null;
 const discussionDetails = document.getElementById('discussion-details') as HTMLDetailsElement | null;
-function playDiscussion() {
-  const lane = $('discussion-lane');
-  lane.replaceChildren();
-  const item = playingDiscussion ?? discussionItems.find(entry => !playedDiscussion.has(entry.text));
-  playingDiscussion = item;
-  if (!item || document.hidden) { lane.hidden = true; return; }
-  lane.hidden = false;
-  const pill = document.createElement('span');
-  pill.textContent = [item.source, item.text].filter(Boolean).join(' · ');
-  pill.addEventListener('animationend', () => {
-    if (pill.parentElement !== lane) return;
-    playedDiscussion.add(item.text);
-    playingDiscussion = undefined;
-    playDiscussion();
-  }, { once: true });
-  lane.append(pill);
-}
 function resetDiscussion() {
   if (!discussionToggle || !discussionDetails) return;
-  discussionItems = [];
-  playingDiscussion = undefined;
-  playedDiscussion.clear();
-  playDiscussion();
+  discussionPlayer?.reset();
   $('discussion-list').replaceChildren();
   discussionDetails.hidden = true;
   discussionDetails.open = false;
@@ -126,12 +105,9 @@ function showDiscussion(message) {
   discussionToggle.hidden = !supported;
   discussionToggle.disabled = !supported;
   discussionToggle.setAttribute('aria-checked', String(discussionEnabled));
-  discussionItems = supported && discussionEnabled && Array.isArray(message.items)
+  const items: DiscussionItem[] = supported && discussionEnabled && Array.isArray(message.items)
     ? message.items.filter((item) => typeof item?.text === 'string') : [];
-  if (!discussionItems.length) playingDiscussion = undefined;
-  if (!supported || !discussionEnabled) playedDiscussion.clear();
-  if (!playingDiscussion) playDiscussion();
-  const rows = discussionRows(discussionItems);
+  const rows = discussionRows(items);
   $('discussion-list').replaceChildren(...rows);
   discussionDetails.hidden = !rows.length;
   if (!rows.length) discussionDetails.open = false;
@@ -150,6 +126,12 @@ function showDiscussion(message) {
     }
   }
   $('discussion-status').textContent = hint;
+  if (supported && discussionEnabled) {
+    discussionPlayer ??= new DanmakuPlayer($('discussion-lane'));
+    discussionPlayer.setItems(items);
+  } else {
+    discussionPlayer?.reset();
+  }
 }
 if (discussionToggle && discussionDetails) {
   discussionToggle.addEventListener('click', () => {
@@ -160,7 +142,6 @@ if (discussionToggle && discussionDetails) {
     post('discussion-enabled', { code: selectedCode, enabled });
   });
   $('discussion-close').addEventListener('click', () => clearDetail(true));
-  document.addEventListener('visibilitychange', playDiscussion);
 }
 function color(percent: number) {
   const level = Math.min(1, Math.abs(percent) / 6);

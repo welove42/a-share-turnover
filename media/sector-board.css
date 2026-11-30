@@ -8,7 +8,4 @@
 .discussion-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.discussion-heading strong{font-size:15px}
 #discussion-close{border:1px solid var(--vscode-panel-border);border-radius:4px;padding:3px 8px;background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
 #detail .discussion-panel{margin-top:8px}#detail:has(.discussion-drawer[open]){max-height:65vh}#detail .discussion-feed{max-height:min(210px,24vh)}
-#discussion-lane{container-type:inline-size;overflow:hidden;line-height:24px;margin-top:6px;pointer-events:none}
-#discussion-lane span{display:inline-block;width:max-content;white-space:nowrap;padding:0 8px;border-radius:4px;background:var(--vscode-textBlockQuote-background,var(--vscode-sideBar-background));animation:sector-comment-pass 12s linear both}
-@keyframes sector-comment-pass{from{transform:translateX(100cqw)}to{transform:translateX(-100%)}}
-@media(prefers-reduced-motion:reduce){#discussion-lane span{animation:none;max-width:100%;white-space:normal;overflow-wrap:anywhere}}
+#discussion-lane:not([hidden]):not(:empty){margin-top:6px}

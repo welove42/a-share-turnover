@@ -1,4 +1,5 @@
 import { discussionRows } from '../shared/discussion';
+import { DanmakuPlayer } from '../shared/danmaku';
 
 interface CommentItem {
   id?: string;
@@ -25,48 +26,15 @@ export function attachChartComments(
   // A retained page can have the previous version's markup during an extension update.
   if (!controls || !toggle || !details || !summary || !list || !statusLine || !localLane || !webLane) return false;
 
-  const lanes = [localLane, webLane];
-  let comments: CommentItem[] = [],
-    active: CommentItem | undefined,
-    webChart = usingWebChart();
-  const played = new Set<string>();
-  const itemKey = (item: CommentItem) => item.source + '\n' + (item.id || item.text);
-  const play = () => {
-    for (const lane of lanes) {
-      lane.hidden = true;
-      lane.replaceChildren();
-    }
-    const item = active || comments.find((entry) => !played.has(itemKey(entry)));
-    active = item;
-    if (!item || document.hidden) return;
-    const lane = webChart ? webLane : localLane;
-    const pill = document.createElement('span');
-    pill.className = 'comment-item';
-    pill.textContent = [item.source, item.text].filter(Boolean).join(' · ');
-    pill.addEventListener(
-      'animationend',
-      () => {
-        if (pill.parentElement !== lane) return;
-        played.add(itemKey(item));
-        active = undefined;
-        play();
-      },
-      { once: true }
-    );
-    lane.append(pill);
-    lane.hidden = false;
-  };
+  const player = new DanmakuPlayer(usingWebChart() ? webLane : localLane);
   const show = (message) => {
     const { supported, enabled, status } = message;
     controls.hidden = !supported;
     toggle.setAttribute('aria-checked', String(enabled === true));
     toggle.disabled = !supported;
-    comments = supported && enabled && Array.isArray(message.items)
+    const comments: CommentItem[] = supported && enabled && Array.isArray(message.items)
       ? message.items.filter((item) => typeof item?.text === 'string')
       : [];
-    const keepPlaying = active && comments.some((item) => itemKey(item) === itemKey(active!));
-    if (!keepPlaying) active = undefined;
-    if (!comments.length) played.clear();
     const rows = discussionRows(comments);
     list.replaceChildren(...rows);
     details.hidden = !rows.length;
@@ -83,7 +51,8 @@ export function attachChartComments(
       else if (status === 'ready' && !rows.length) hint = '暂无符合条件的纯文字短评';
     }
     statusLine.textContent = hint;
-    if (!keepPlaying) play();
+    if (supported && enabled) player.setItems(comments);
+    else player.reset();
   };
   toggle.addEventListener('click', () => {
     if (toggle.disabled) return;
@@ -92,14 +61,10 @@ export function attachChartComments(
     toggle.disabled = true;
     setEnabled(enabled);
   });
-  document.addEventListener('visibilitychange', play);
   window.addEventListener('message', ({ data }) => {
     if (!data || data.token !== token) return;
     if (data.type === 'comments' && data.symbol === symbol) show(data);
-    if (data.type === 'select-mode' && webChart !== usingWebChart()) {
-      webChart = usingWebChart();
-      play();
-    }
+    if (data.type === 'select-mode') player.setContainer(usingWebChart() ? webLane : localLane);
   });
   return true;
 }

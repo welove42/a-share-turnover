@@ -5,15 +5,32 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function ui(missing = '') {
+  let now = 0, timerId = 0;
+  const timers = new Map();
+  const schedule = (fn, ms) => { timers.set(++timerId, { fn, at: now + ms }); return timerId; };
+  const advance = (ms) => {
+    now += ms;
+    for (const [id, t] of [...timers]) if (t.at <= now) { timers.delete(id); t.fn(); }
+  };
   class Element {
     constructor(dataset = {}) {
-      Object.assign(this, { dataset, children: [], listeners: {}, textContent: '', value: '', hidden: false, disabled: false, style: {}, classList: { toggle() {} } });
+      Object.assign(this, { dataset, children: [], listeners: {}, textContent: '', value: '', hidden: false, disabled: false, style: { setProperty(key, value) { this[key] = String(value); } }, classList: { toggle() {} } });
     }
     addEventListener(name, callback) { this.listeners[name] = callback; }
     fire(name) { if (!this.disabled) this.listeners[name]?.({ key: '', preventDefault() {} }); }
     appendChild(child) { this.children.push(child); return child; }
-    append(...children) { children.forEach(child => child.parentElement = this); this.children.push(...children); }
+    append(...children) { children.forEach(child => { child.parentElement = this; child.insertedAt = now; }); this.children.push(...children); }
     replaceChildren(...children) { this.children.forEach(child => child.parentElement = null); this.children = children.flatMap((child) => child.fragment ? child.children : [child]); }
+    getBoundingClientRect() {
+      if (this.className !== 'danmaku-item') return { width: 900, left: 0, right: 900 };
+      const width = this.textContent.length * 12 + 20;
+      const left = 900 - (now - (this.insertedAt ?? now)) / 10;
+      return { width, left, right: left + width };
+    }
+    remove() {
+      if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+      this.parentElement = null;
+    }
     setAttribute(key, value) { this[key] = String(value); }
   }
   const ids = new Map();
@@ -30,11 +47,12 @@ function ui(missing = '') {
   const messages = [], listeners = {};
   const document = { body: { dataset: { token: 'test' } }, addEventListener: (name, fn) => { listeners[name] = fn; }, getElementById: id => id === missing ? null : get(id), querySelectorAll: (s) => controls[s] || [], createElement: () => new Element(), createDocumentFragment: () => Object.assign(new Element(), { fragment: true }) };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../dist/webviews/sector-board.js'), 'utf8'), {
-    document, window: { addEventListener: (name, fn) => { listeners[name] = fn; } }, acquireVsCodeApi: () => ({ postMessage: (message) => messages.push(message) }), Date, Math, Number, String, Set, setTimeout, clearTimeout
+    document, window: { addEventListener: (name, fn) => { listeners[name] = fn; } }, acquireVsCodeApi: () => ({ postMessage: (message) => messages.push(message) }),
+    Date: class extends Date { static now() { return now; } }, Math, Number, String, Set, setTimeout: schedule, clearTimeout: id => timers.delete(id)
   });
   const state = (count, page = 1, sort = 'percent', search = '', category = 'industry', direction = 'gainers', view = 'table', mapSort = 'amount') => listeners.message({ data: { token: 'test', type: 'state', category, direction, query: { view,page,sort,search,mapSort }, data: { source: '测试', fetchedAt: 0, total: count, rows: Array.from({ length: view === 'heatmap' ? Math.min(50,count) : Math.min(30, Math.max(0,count-(page-1)*30)) }, (_, i) => ({ code: `BK${1000 + i}`, name: `板块${i}`, percent: i, amount: 100 + i, volume: i, turnover: null, marketCap: null, up: 1, down: 0, leader: '', leaderPercent: null, timestamp: null })) } } });
   const receive = (message) => listeners.message({ data: { token: 'test', ...message } });
-  return { get, controls, messages, state, receive };
+  return { get, controls, messages, state, receive, advance };
 }
 test('旧板块页面缺少讨论控件时仍可查看列表和详情', () => {
   const h = ui('discussion-close');
@@ -54,13 +72,16 @@ test('快来源先展示，增量合并不打断播放，单源失败仍保留�
   const lane = h.get('discussion-lane');
   h.receive({ ...update, status: 'loading', items: [fast, next] });
   assert.match(h.get('discussion-status').textContent, /正在获取其他来源/);
-  lane.children[0].fire('animationend');
-  const playing = lane.children[0];
+  h.advance(400);
+  const [first, playing] = lane.children;
+  assert.equal(playing.textContent, '百度股市通 · 板块讨论二');
   h.receive({ ...update, status: 'ready', items: [slow, fast, next] });
-  assert.equal(lane.children[0], playing, '正在滚动的第二条保持同一 DOM 节点');
-  playing.fire('animationend');
-  assert.equal(lane.children[0].textContent, '东方财富股吧 · 板块讨论三');
-  lane.children[0].fire('animationend');
+  assert.equal(lane.children[0], first);
+  assert.equal(lane.children[1], playing, '正在滚动的第二条保持同一 DOM 节点');
+  h.advance(400);
+  assert.deepEqual(lane.children.map(node => node.dataset.track), ['0','1','2']);
+  assert.equal(lane.children[2].textContent, '东方财富股吧 · 板块讨论三');
+  for (const node of [...lane.children]) node.fire('animationend');
   assert.equal(lane.children.length, 0);
   h.receive({ ...update, status: 'ready', items: [fast, next], unavailable: ['东方财富股吧'] });
   assert.equal(lane.children.length, 0, '已播的讨论不重放');
@@ -84,8 +105,8 @@ test('板块列表和云图按选中项显示专属弹幕，更新行情、切�
   assert.equal(metadata.children[0].textContent, '板块股吧');
   assert.equal(metadata.children[1].textContent, '股友');
   assert.equal(h.get('discussion-lane').children[0].textContent, '板块股吧 · <img> 讨论');
-  h.get('discussion-lane').children[0].fire('animationend');
-  assert.equal(h.get('discussion-lane').children[0].textContent, '板块股吧 · 第二条');
+  h.advance(400);
+  assert.equal(h.get('discussion-lane').children[1].textContent, '板块股吧 · 第二条');
   h.state(3);
   assert.equal(h.get('detail').hidden, false);
   assert.equal(h.messages.filter(m => m.action === 'discussion').length, 1);
@@ -96,6 +117,8 @@ test('板块列表和云图按选中项显示专属弹幕，更新行情、切�
   h.get('discussion-toggle').fire('click');
   assert.equal(h.messages.at(-1).action, 'discussion-enabled');
   assert.equal(h.messages.at(-1).value.enabled, false);
+  assert.equal(h.get('discussion-lane').children.length, 0);
+  h.advance(2000);
   assert.equal(h.get('discussion-lane').children.length, 0);
   h.get('discussion-close').fire('click');
   assert.equal(h.get('detail').hidden, true);
@@ -108,7 +131,7 @@ test('板块列表和云图按选中项显示专属弹幕，更新行情、切�
   h.receive({ ...comment, symbol: code, items: [], notice: '未找到同分类同名板块' });
   assert.equal(h.get('discussion-status').textContent, '未找到同分类同名板块');
 });
-test('板块列表分页、筛选和排序向后端发送正确查询，排名保持连续', async () => {
+test('板块列表分页、筛选和排序向后端发送正确查询，排名保持连续', () => {
   const h = ui();
   h.state(63);
   assert.equal(h.get('rows').children.length, 30);
@@ -131,14 +154,14 @@ test('板块列表分页、筛选和排序向后端发送正确查询，排名�
   h.controls['[data-page]'][1].fire('click');
   h.get('search').value = '板块1';
   h.get('search').fire('input');
-  await new Promise((resolve) => setTimeout(resolve, 430));
+  h.advance(430);
   assert.equal(h.messages.at(-1).value.search, '板块1');
   h.state(11, 1, 'amount', '板块1');
   assert.equal(h.controls['[data-page-info]'][0].textContent, '1 / 1 页');
   assert.equal(h.get('rows').children.length, 11);
   h.get('search').value = '找不到';
   h.get('search').fire('input');
-  await new Promise((resolve) => setTimeout(resolve, 430));
+  h.advance(430);
   h.state(0, 1, 'amount', '找不到');
   assert.equal(h.controls['[data-page-info]'][0].textContent, '0 / 0 页');
   assert.equal(h.get('rows').children[0].children[0].textContent, '没有找到匹配的板块');
