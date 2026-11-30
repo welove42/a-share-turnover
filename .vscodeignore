@@ -1,7 +1,8 @@
 .vscode/**
 .github/**
 artifacts/**
-docs/RELEASING.md
+docs/**
+!docs/USER_GUIDE.zh-CN.md
 test/**
 scripts/**
 node_modules/**
@@ -12,6 +13,7 @@ package-lock.json
 src/**
 tsconfig*.json
 *.tsbuildinfo
-dist/**/*.map
-docs/ARCHITECTURE.zh-CN.md
+dist/**
+!dist/extension.js
+!dist/webviews/*.js
 .prettierrc.json

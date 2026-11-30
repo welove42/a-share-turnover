@@ -1,4 +1,4 @@
-/** 编译扩展主进程，并把浏览器依赖打入独立 Webview 文件。 */
+/** 编译供测试使用的模块，构建扩展主入口及各 Webview 的独立脚本。 */
 const fs = require('node:fs') as typeof import('node:fs');
 const path = require('node:path') as typeof import('node:path');
 const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
@@ -25,6 +25,17 @@ async function main() {
   tsc('tsconfig.json', checking);
   tsc('tsconfig.webviews.json', true);
   if (checking) return;
+  await build({
+    absWorkingDir: root,
+    entryPoints: ['src/app/extension.ts'],
+    outfile: manifest.main,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['vscode'],
+    target: 'es2022',
+    sourcemap: true
+  });
   await build({
     absWorkingDir: root,
     entryPoints: Object.fromEntries(

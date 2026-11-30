@@ -31,7 +31,7 @@
     "白银",
     "市场温度"
   ],
-  "main": "./dist/app/extension.js",
+  "main": "./dist/extension.js",
   "extensionKind": [
     "ui"
   ],

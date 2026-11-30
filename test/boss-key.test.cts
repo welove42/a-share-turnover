@@ -255,7 +255,7 @@ test('以隐藏状态启动扩展时不显示状态栏或触发行情命令，�
   h.api.extensions = { getExtension: () => undefined };
   h.api.window.showInformationMessage = async () => undefined;
   h.context.subscriptions = [];
-  const { activate } = h.load('../dist/app/extension.js');
+  const { activate } = h.load(require.resolve('..'));
   await activate(h.context);
   assert.ok(h.statuses.length >= 6);
   assert.ok(h.statuses.every((s) => !s.visible));

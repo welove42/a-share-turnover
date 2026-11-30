@@ -42,9 +42,9 @@ dist/                     自动生成的 JavaScript，不提交 Git
 
 ## 两个运行环境
 
-扩展主进程可访问 VS Code API、网络和安全存储。`tsc` 将其编译到 `dist/app`、`dist/features` 等目录。
+扩展主进程可访问 VS Code API、网络和安全存储。esbuild 将主入口及其依赖打包为 `dist/extension.js`，由扩展清单的 `main` 加载。开发时保留 source map 供 F5 调试。`tsc` 同时生成 `dist/app`、`dist/features` 等目录，供单元测试和接口检查使用。
 
-Webview 只能使用浏览器 API，通过消息与主进程通信。esbuild 把四个页面及各自依赖打包到 `dist/webviews`，不在页面里加载 Node.js 模块。HTML 模板留在对应功能的 `view.ts`，CSS 留在 `media`。修改页面需要重新构建。
+Webview 只能使用浏览器 API，通过消息与主进程通信。esbuild 把六个页面及各自依赖分别打包到 `dist/webviews`。HTML 模板留在对应功能的 `view.ts`，CSS 留在 `media`。VSIX 只收录主进程入口和各页面的运行脚本。修改页面需要重新构建。
 
 `shared` 不引用 VS Code 或 DOM，两端共用计算规则。金额统一以元计算、展示时转换为亿元；图表成交量统一为手；缺失数值使用 `null`，避免把无数据当作 0。
 
