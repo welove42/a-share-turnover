@@ -1,0 +1,174 @@
+/* 个股和板块的讨论工具栏共用原生 disclosure；展开后滚动列表单独占一行。 */
+.discussion-panel {
+  --discussion-edge: var(--vscode-contrastBorder, var(--vscode-panel-border, #80808052));
+  --discussion-muted: var(--vscode-descriptionForeground, var(--vscode-foreground, #b3bdc9));
+  --discussion-count-width: 6.5em;
+  --discussion-pad: 14px;
+  --discussion-action-height: 30px;
+  box-sizing: border-box;
+  position: relative;
+  color: var(--vscode-foreground, #d9e1ee);
+  background: var(--vscode-editor-background, #20262d);
+  border: 1px solid var(--discussion-edge);
+  border-radius: 7px;
+}
+.discussion-panel [hidden] { display: none !important; }
+.discussion-toolbar {
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 6px var(--discussion-pad);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.discussion-panel:has(> .discussion-drawer:not([hidden])) .discussion-toolbar {
+  padding-inline-end: calc(var(--discussion-pad) + var(--discussion-count-width) + 14px);
+}
+.discussion-switch, .discussion-link, .discussion-drawer > summary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: var(--discussion-action-height);
+  margin: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.discussion-switch {
+  gap: 9px;
+  padding: 0 2px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+}
+.discussion-switch:disabled { opacity: .65; cursor: default; }
+.discussion-track {
+  display: flex;
+  align-items: center;
+  width: 25px;
+  height: 15px;
+  padding: 0 2px;
+  border: 1px solid var(--discussion-muted);
+  border-radius: 12px;
+  box-sizing: border-box;
+}
+.discussion-track::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background: var(--discussion-muted);
+  border-radius: 100%;
+}
+.discussion-switch[aria-checked=true] .discussion-track {
+  justify-content: flex-end;
+  background: var(--vscode-button-background, #246ca1);
+  border-color: var(--vscode-contrastActiveBorder, var(--vscode-button-background, #246ca1));
+}
+.discussion-switch[aria-checked=true] .discussion-track::before { background: var(--vscode-button-foreground, white); }
+.discussion-link {
+  gap: 3px;
+  font-size: 12px;
+  text-decoration: none;
+  color: var(--vscode-textLink-foreground, #68baff);
+}
+.discussion-link:hover { text-decoration: underline; }
+.discussion-drawer > summary {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: var(--discussion-pad);
+  width: var(--discussion-count-width);
+  gap: 8px;
+  padding: 0 6px;
+  color: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+.discussion-drawer > summary::-webkit-details-marker { display: none; }
+.discussion-drawer > summary::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+}
+.discussion-drawer[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.discussion-drawer > summary:hover, .discussion-switch:not(:disabled):hover { background: var(--vscode-toolbar-hoverBackground, #80808022); }
+.discussion-panel :is(button, a, summary, ul):focus-visible {
+  outline: 2px solid var(--vscode-focusBorder, #50a7f0);
+  outline-offset: 1px;
+}
+.discussion-feed {
+  margin: 0;
+  list-style: none;
+  padding: 3px var(--discussion-pad) 5px;
+  max-height: min(260px, 30vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border-top: 1px solid var(--discussion-edge);
+  border-radius: 0 0 7px 7px;
+  background: var(--vscode-editorWidget-background, var(--vscode-sideBar-background, #262c35));
+}
+.discussion-post { padding: 9px 0; }
+.discussion-text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--vscode-editor-foreground, var(--vscode-foreground, #ebeff4));
+}
+.discussion-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-top: 3px;
+  color: var(--discussion-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.discussion-source { font-weight: 600; }
+.discussion-source::before {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 5px;
+  border-radius: 50%;
+  vertical-align: .12em;
+  background: var(--discussion-marker, currentColor);
+}
+.discussion-source[data-source="东方财富股吧"] { --discussion-marker: var(--vscode-charts-orange, #e59a4d); }
+.discussion-source[data-source="新浪股市汇"] { --discussion-marker: var(--vscode-charts-red, #e4777e); }
+.discussion-source[data-source="淘股吧"] { --discussion-marker: var(--vscode-charts-green, #67bd9b); }
+.discussion-source[data-source="百度股市通"] { --discussion-marker: var(--vscode-charts-blue, #6aa7ec); }
+.discussion-byline > span, .discussion-byline > time { overflow-wrap: anywhere; }
+.discussion-byline time { margin-inline-start: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.discussion-status { padding: 0 var(--discussion-pad) 8px; color: var(--discussion-muted); line-height: 1.5; font-size: 12px; }
+.discussion-drawer[open] + .discussion-status:not(:empty) { padding-top: 6px; }
+.discussion-status:empty { display: none; }
+@media (max-width: 460px) {
+  .discussion-panel { --discussion-pad: 10px; --discussion-count-width: 6.2em; }
+  .discussion-panel:has(> .discussion-drawer:not([hidden])) .discussion-toolbar {
+    padding-inline-end: calc(var(--discussion-pad) + var(--discussion-count-width) + 6px);
+  }
+  .discussion-switch { gap: 6px; }
+}
+body.vscode-high-contrast .discussion-panel, body.vscode-high-contrast-light .discussion-panel {
+  --discussion-edge: var(--vscode-contrastBorder, currentColor);
+  --discussion-muted: var(--vscode-foreground);
+}
+@media (forced-colors: active) {
+  .discussion-panel, .discussion-feed { border-color: CanvasText; }
+  .discussion-track { border-color: ButtonText; }
+  .discussion-track::before { background: ButtonText; forced-color-adjust: none; }
+}

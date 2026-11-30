@@ -658,7 +658,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "打开 A 股个股详情时显示东方财富股吧的纯文字短评，自动跳过长帖和带图帖。可在详情页直接关闭，关闭后停止获取。"
+          "description": "在 A 股个股详情和所选板块中显示近期纯文字短评。支持东方财富股吧等来源，关闭后停止获取个股和板块弹幕。"
         },
         "aShareTurnover.charts.defaultMode": {
           "type": "string",

@@ -5,6 +5,63 @@ const { parseBoardPage, SectorBoardProvider } = require('../dist/features/sector
 const { SinaBoardProvider } = require('../dist/features/sectors/sina-board');
 const tick = () => new Promise((r) => setImmediate(r));
 const now = Date.parse('2026-11-10T02:30:00Z');
+test('板块弹幕只为选中行请求，切换与隐藏取消，共用全局开关且不刷新榜单', async () => {
+  const h = harness(), { SectorBoard } = h.load('../dist/features/sectors/board');
+  const calls = [];
+  const rows = [{ code: 'BK1000', name: '软件' }, { code: 'new_blhy', name: '玻璃行业' }];
+  let quoteCalls = 0;
+  const board = new SectorBoard({ context: h.context, now: () => new Date(now), enabled: true, category: 'industry', direction: 'gainers' },
+    { load: async () => { quoteCalls++; return { category: 'industry', rows, total: rows.length, fetchedAt: now, source: '测试' }; } },
+    { load: (code, signal, name, category, onPartial) => new Promise(resolve => calls.push({ code, signal, name, category, onPartial, resolve })) });
+  try {
+    board.open();
+    const panel = h.panels[0];
+    const send = (action, value) => board.receive({ action, value, token: board.token });
+    await send('ready');
+    await board.inflight;
+    await send('discussion', 'BK9999');
+    assert.equal(calls.length, 0);
+    await send('discussion', 'BK1000');
+    await send('discussion', 'new_blhy');
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].name, '玻璃行业');
+    assert.equal(calls[1].category, 'industry');
+    assert.equal(calls[0].signal.aborted, true);
+    calls[0].onPartial([{ text: '上一个板块' }]);
+    calls[1].onPartial([{ text: '先到的讨论' }]);
+    assert.equal(panel.webview.messages.at(-1).status, 'loading');
+    assert.equal(panel.webview.messages.at(-1).items[0].text, '先到的讨论');
+    calls[0].resolve({ items: [{ text: '上一个板块' }], unavailable: [] });
+    calls[1].resolve({ items: [{ text: '本板块讨论' }], unavailable: [] });
+    await tick();
+    assert.equal(panel.webview.messages.at(-1).symbol, 'new_blhy');
+    assert.equal(panel.webview.messages.some(m => m.items?.[0]?.text === '上一个板块'), false);
+    panel.setVisible(false);
+    await send('discussion', 'BK1000');
+    panel.setVisible(true);
+    assert.equal(calls.length, 2, '再次可见时复用板块缓存');
+    await send('discussion', 'BK1000');
+    assert.equal(calls.length, 3);
+    await send('discussion-enabled', { code: 'new_blhy', enabled: false });
+    assert.equal(calls[2].signal.aborted, false, '拒绝已切走板块的开关消息');
+    await send('discussion-enabled', { code: 'BK1000', enabled: false });
+    assert.equal(calls[2].signal.aborted, true);
+    assert.equal(panel.webview.messages.at(-1).enabled, false);
+    await send('discussion', 'new_blhy');
+    assert.equal(calls.length, 3);
+    await send('discussion-enabled', { code: 'new_blhy', enabled: true });
+    assert.equal(panel.webview.messages.at(-1).enabled, true);
+    await send('discussion', 'BK1000');
+    panel.setVisible(false);
+    assert.equal(calls.at(-1).signal.aborted, true);
+    panel.setVisible(true);
+    const last = calls.at(-1);
+    assert.equal(last.signal.aborted, false);
+    await send('discussion', '');
+    assert.equal(last.signal.aborted, true);
+    assert.equal(quoteCalls, 1);
+  } finally { board.dispose(); }
+});
 const entry = (i) => ({
   f12: `BK${String(1000 + i)}`,
   f14: `板块${i}`,

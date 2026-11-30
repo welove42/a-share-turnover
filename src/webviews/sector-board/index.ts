@@ -1,4 +1,5 @@
 import { sectorHeatmapWeight, selectSectorHeatmapRows, type SectorHeatmapMode } from '../../shared/sector-heatmap';
+import { discussionRows } from '../shared/discussion';
 interface Row {
   code: string;
   name: string;
@@ -39,7 +40,7 @@ const post = (action: string, value?: unknown) => vscode.postMessage({ token, ac
 const query = () => ({ view, sort, mapSort, page, search: ($('search') as HTMLInputElement).value.trim() });
 function requestPage() {
   data = null;
-  $('detail').hidden = true;
+  clearDetail(false);
   render();
   $('status').textContent = '正在获取板块数据…';
   post('query', query());
@@ -58,10 +59,108 @@ const time = (stamp: number) => new Date(stamp).toLocaleString('zh-CN', { timeZo
 function line(row: Row) {
   return `${row.name}  ${pct(row.percent)}  ·  成交额 ${scale(row.amount, '元')}  ·  成交量 ${scale(row.volume, '手')}  ·  换手 ${row.turnover === null ? '—' : n(row.turnover) + '%'}  ·  总市值 ${scale(row.marketCap, '元')}  ·  上涨 ${row.up ?? '—'} / 下跌 ${row.down ?? '—'}  ·  领涨 ${row.leader || '—'} ${pct(row.leaderPercent)}`;
 }
+let selectedCode = '';
+let discussionEnabled = false;
+interface DiscussionItem { text: string; author: string; source: string; time: string }
+let discussionItems: DiscussionItem[] = [];
+let playingDiscussion: DiscussionItem | undefined;
+const playedDiscussion = new Set<string>();
+// 更新插件时保留的旧页面可能只有原来的行情详情。
+const hasDiscussion = ['detail-name', 'detail-quote', 'discussion-close', 'discussion-status',
+  'discussion-lane', 'discussion-list', 'discussion-summary'].every(id => document.getElementById(id));
+const discussionToggle = hasDiscussion ? document.getElementById('discussion-toggle') as HTMLButtonElement | null : null;
+const discussionDetails = document.getElementById('discussion-details') as HTMLDetailsElement | null;
+function playDiscussion() {
+  const lane = $('discussion-lane');
+  lane.replaceChildren();
+  const item = playingDiscussion ?? discussionItems.find(entry => !playedDiscussion.has(entry.text));
+  playingDiscussion = item;
+  if (!item || document.hidden) { lane.hidden = true; return; }
+  lane.hidden = false;
+  const pill = document.createElement('span');
+  pill.textContent = [item.source, item.text].filter(Boolean).join(' · ');
+  pill.addEventListener('animationend', () => {
+    if (pill.parentElement !== lane) return;
+    playedDiscussion.add(item.text);
+    playingDiscussion = undefined;
+    playDiscussion();
+  }, { once: true });
+  lane.append(pill);
+}
+function resetDiscussion() {
+  if (!discussionToggle || !discussionDetails) return;
+  discussionItems = [];
+  playingDiscussion = undefined;
+  playedDiscussion.clear();
+  playDiscussion();
+  $('discussion-list').replaceChildren();
+  discussionDetails.hidden = true;
+  discussionDetails.open = false;
+  $('discussion-status').textContent = '';
+  discussionToggle.disabled = true;
+}
+function clearDetail(notify: boolean) {
+  if (selectedCode && notify && discussionToggle) post('discussion', '');
+  selectedCode = '';
+  $('detail').hidden = true;
+  resetDiscussion();
+}
+function showQuote(row: Row) {
+  if (!discussionToggle || !discussionDetails) { $('detail').textContent = line(row); return; }
+  $('detail-name').textContent = row.name;
+  $('detail-quote').textContent = line(row).slice(row.name.length).trim();
+}
 function select(row: Row) {
-  const el = $('detail');
-  el.hidden = false;
-  el.textContent = line(row);
+  $('detail').hidden = false;
+  showQuote(row);
+  if (row.code === selectedCode) return;
+  selectedCode = row.code;
+  if (!discussionToggle || !discussionDetails) return;
+  resetDiscussion();
+  post('discussion', selectedCode);
+}
+function showDiscussion(message) {
+  if (!selectedCode || message.symbol !== selectedCode || !discussionToggle || !discussionDetails) return;
+  discussionEnabled = message.enabled === true;
+  const supported = message.supported === true;
+  discussionToggle.hidden = !supported;
+  discussionToggle.disabled = !supported;
+  discussionToggle.setAttribute('aria-checked', String(discussionEnabled));
+  discussionItems = supported && discussionEnabled && Array.isArray(message.items)
+    ? message.items.filter((item) => typeof item?.text === 'string') : [];
+  if (!discussionItems.length) playingDiscussion = undefined;
+  if (!supported || !discussionEnabled) playedDiscussion.clear();
+  if (!playingDiscussion) playDiscussion();
+  const rows = discussionRows(discussionItems);
+  $('discussion-list').replaceChildren(...rows);
+  discussionDetails.hidden = !rows.length;
+  if (!rows.length) discussionDetails.open = false;
+  $('discussion-summary').textContent = `讨论 ${rows.length} 条`;
+  let hint = '';
+  if (!supported) hint = '此板块暂无讨论来源';
+  else if (discussionEnabled) {
+    if (message.status === 'loading') hint = rows.length ? '正在获取其他来源…' : '正在获取板块讨论…';
+    else if (message.status === 'error') hint = '板块讨论来源暂不可用';
+    else if (message.status === 'ready' && !rows.length) hint = '暂无符合条件的纯文字短评';
+    if (message.notice) hint = message.notice;
+    if (Array.isArray(message.unavailable) && message.unavailable.length) {
+      const failed = message.unavailable.join('、') + '暂不可用';
+      hint = message.notice ? message.notice + '；' + failed :
+        rows.length ? failed : '已返回的来源暂无纯文字短评，' + failed;
+    }
+  }
+  $('discussion-status').textContent = hint;
+}
+if (discussionToggle && discussionDetails) {
+  discussionToggle.addEventListener('click', () => {
+    if (!selectedCode || discussionToggle.disabled) return;
+    const enabled = !discussionEnabled;
+    if (!enabled) showDiscussion({ symbol: selectedCode, enabled, supported: true });
+    discussionToggle.disabled = true;
+    post('discussion-enabled', { code: selectedCode, enabled });
+  });
+  $('discussion-close').addEventListener('click', () => clearDetail(true));
+  document.addEventListener('visibilitychange', playDiscussion);
 }
 function color(percent: number) {
   const level = Math.min(1, Math.abs(percent) / 6);
@@ -127,7 +226,7 @@ function render() {
   list.forEach((row, i) => {
     const tr = document.createElement('tr');
     tr.tabIndex = 0;
-    tr.title = '点击查看板块信息';
+    tr.title = '点击查看板块行情和讨论';
     tr.addEventListener('click', () => select(row));
     tr.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -256,7 +355,6 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-sort]'))
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-page]'))
   b.addEventListener('click', () => {
     page += b.dataset.page === 'previous' ? -1 : 1;
-    $('detail').hidden = true;
     requestPage();
   });
 $('refresh').addEventListener('click', () => post('refresh'));
@@ -264,14 +362,18 @@ $('search').addEventListener('input', () => { page = 1; clearTimeout(searchTimer
 window.addEventListener('message', (event) => {
   const m = event.data;
   if (!m || m.token !== token) return;
+  if (m.type === 'comments') { showDiscussion(m); return; }
+  if (m.type === 'discussion-error' && selectedCode === m.code) { $('discussion-status').textContent = m.message; return; }
   if (m.type === 'state') {
     if (m.query && (m.query.view !== view || m.query.search !== query().search || (m.query.page !== page && m.category === category && m.direction === direction) || m.query.sort !== sort || (m.query.mapSort && m.query.mapSort !== mapSort))) return;
-    if (m.category !== category || m.direction !== direction) page = 1;
+    if (m.category !== category || m.direction !== direction) { clearDetail(false); page = 1; }
     category = m.category;
     direction = m.direction;
     data = m.data;
     stale = !!m.stale;
-    $('detail').hidden = true;
+    const selected = selectedCode && data?.rows.find((row) => row.code === selectedCode);
+    if (selected) showQuote(selected);
+    else if (selectedCode) clearDetail(false);
     render();
     if (!data) $('status').textContent = '正在获取板块数据…';
   }

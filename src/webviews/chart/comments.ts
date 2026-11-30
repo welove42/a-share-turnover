@@ -1,4 +1,7 @@
+import { discussionRows } from '../shared/discussion';
+
 interface CommentItem {
+  id?: string;
   text: string;
   source: string;
   author: string;
@@ -24,14 +27,17 @@ export function attachChartComments(
 
   const lanes = [localLane, webLane];
   let comments: CommentItem[] = [],
-    commentIndex = 0,
+    active: CommentItem | undefined,
     webChart = usingWebChart();
+  const played = new Set<string>();
+  const itemKey = (item: CommentItem) => item.source + '\n' + (item.id || item.text);
   const play = () => {
     for (const lane of lanes) {
       lane.hidden = true;
       lane.replaceChildren();
     }
-    const item = comments[commentIndex];
+    const item = active || comments.find((entry) => !played.has(itemKey(entry)));
+    active = item;
     if (!item || document.hidden) return;
     const lane = webChart ? webLane : localLane;
     const pill = document.createElement('span');
@@ -41,7 +47,8 @@ export function attachChartComments(
       'animationend',
       () => {
         if (pill.parentElement !== lane) return;
-        commentIndex++;
+        played.add(itemKey(item));
+        active = undefined;
         play();
       },
       { once: true }
@@ -57,28 +64,26 @@ export function attachChartComments(
     comments = supported && enabled && Array.isArray(message.items)
       ? message.items.filter((item) => typeof item?.text === 'string')
       : [];
-    commentIndex = 0;
-    const rows = comments.map((item) => {
-      const li = document.createElement('li');
-      li.textContent = item.text;
-      const byline = document.createElement('span');
-      byline.className = 'comment-byline';
-      byline.textContent = [item.author, item.time, item.source].filter(Boolean).join(' · ');
-      li.append(byline);
-      return li;
-    });
+    const keepPlaying = active && comments.some((item) => itemKey(item) === itemKey(active!));
+    if (!keepPlaying) active = undefined;
+    if (!comments.length) played.clear();
+    const rows = discussionRows(comments);
     list.replaceChildren(...rows);
     details.hidden = !rows.length;
     if (!rows.length) details.open = false;
-    summary.textContent = `查看 ${rows.length} 条股评`;
+    summary.textContent = `讨论 ${rows.length} 条`;
     let hint = '';
     if (supported && enabled) {
       if (status === 'error') hint = rows.length ? '更新失败，显示上次股评' : '暂时无法获取股评';
-      else if (status === 'loading') hint = '正在获取股评…';
+      else if (status === 'loading') hint = rows.length ? '正在获取其他来源…' : '正在获取股评…';
+      else if (Array.isArray(message.unavailable) && message.unavailable.length) {
+        const failed = message.unavailable.join('、') + '暂不可用';
+        hint = rows.length ? failed : '已返回的来源暂无纯文字短评，' + failed;
+      }
       else if (status === 'ready' && !rows.length) hint = '暂无符合条件的纯文字短评';
     }
     statusLine.textContent = hint;
-    play();
+    if (!keepPlaying) play();
   };
   toggle.addEventListener('click', () => {
     if (toggle.disabled) return;

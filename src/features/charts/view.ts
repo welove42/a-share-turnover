@@ -15,6 +15,7 @@ const escapeHtml = (value) =>
   );
 function chartHtml(webview, context, symbol, token, mode = 'intraday') {
   const css = webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'chart.css'));
+  const discussionCss = webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'media', 'discussion.css'));
   const js = webview.asWebviewUri(vscode.Uri.joinPath(context.extensionUri, 'dist', 'webviews', 'chart.js'));
   mode = availableMode(symbol, mode);
   const regularUrl = eastmoneyChartUrl(symbol),
@@ -54,6 +55,7 @@ function chartHtml(webview, context, symbol, token, mode = 'intraday') {
           content="default-src 'none'; frame-src https://quote.eastmoney.com; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:; base-uri 'none'; form-action 'none';"
         />
         <link rel="stylesheet" href="${escapeHtml(css)}" />
+        <link rel="stylesheet" href="${escapeHtml(discussionCss)}" />
         <title>${escapeHtml(symbol)} 行情图表</title>
       </head>
       <body
@@ -64,15 +66,18 @@ function chartHtml(webview, context, symbol, token, mode = 'intraday') {
         data-mode="${escapeHtml(mode)}"
       >
         <main>
-          <div id="comment-controls" hidden>
-            <button type="button" id="comment-toggle" role="switch" aria-checked="false" aria-label="股评弹幕">
-              股评弹幕<span class="switch-track" aria-hidden="true"></span>
-            </button>
-            <span id="comment-status" role="status"></span>
-            <details id="comment-details" hidden>
-              <summary id="comment-summary">查看股评</summary>
-              <ul id="comment-list" aria-label="最近股评"></ul>
+          <div id="comment-controls" class="discussion-panel" hidden>
+            <div class="discussion-toolbar">
+              <button type="button" id="comment-toggle" class="discussion-switch" role="switch" aria-checked="false" aria-label="股评弹幕">
+                股评弹幕<span class="discussion-track" aria-hidden="true"></span>
+              </button>
+              <a class="discussion-link" href="https://www.xueqiu.com/S/${escapeHtml(symbol.toUpperCase())}/hots" title="在浏览器中打开该股的雪球讨论">雪球讨论 <span aria-hidden="true">↗</span></a>
+            </div>
+            <details id="comment-details" class="discussion-drawer" hidden>
+              <summary id="comment-summary" aria-controls="comment-list">查看股评</summary>
+              <ul id="comment-list" class="discussion-feed" aria-label="最近股评" tabindex="0"></ul>
             </details>
+            <div id="comment-status" class="discussion-status" role="status"></div>
           </div>
           <div id="web-chart" ${isWebMode(mode) ? '' : ' hidden'}>
             <iframe

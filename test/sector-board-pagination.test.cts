@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function ui() {
+function ui(missing = '') {
   class Element {
     constructor(dataset = {}) {
       Object.assign(this, { dataset, children: [], listeners: {}, textContent: '', value: '', hidden: false, disabled: false, style: {}, classList: { toggle() {} } });
@@ -12,9 +12,9 @@ function ui() {
     addEventListener(name, callback) { this.listeners[name] = callback; }
     fire(name) { if (!this.disabled) this.listeners[name]?.({ key: '', preventDefault() {} }); }
     appendChild(child) { this.children.push(child); return child; }
-    append(...children) { this.children.push(...children); }
-    replaceChildren(...children) { this.children = children.flatMap((child) => child.fragment ? child.children : [child]); }
-    setAttribute() {}
+    append(...children) { children.forEach(child => child.parentElement = this); this.children.push(...children); }
+    replaceChildren(...children) { this.children.forEach(child => child.parentElement = null); this.children = children.flatMap((child) => child.fragment ? child.children : [child]); }
+    setAttribute(key, value) { this[key] = String(value); }
   }
   const ids = new Map();
   const get = (id) => { if (!ids.has(id)) ids.set(id, new Element()); return ids.get(id); };
@@ -28,7 +28,7 @@ function ui() {
     '[data-page-info]': [new Element(), new Element()]
   };
   const messages = [], listeners = {};
-  const document = { body: { dataset: { token: 'test' } }, getElementById: get, querySelectorAll: (s) => controls[s] || [], createElement: () => new Element(), createDocumentFragment: () => Object.assign(new Element(), { fragment: true }) };
+  const document = { body: { dataset: { token: 'test' } }, addEventListener: (name, fn) => { listeners[name] = fn; }, getElementById: id => id === missing ? null : get(id), querySelectorAll: (s) => controls[s] || [], createElement: () => new Element(), createDocumentFragment: () => Object.assign(new Element(), { fragment: true }) };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../dist/webviews/sector-board.js'), 'utf8'), {
     document, window: { addEventListener: (name, fn) => { listeners[name] = fn; } }, acquireVsCodeApi: () => ({ postMessage: (message) => messages.push(message) }), Date, Math, Number, String, Set, setTimeout, clearTimeout
   });
@@ -36,6 +36,78 @@ function ui() {
   const receive = (message) => listeners.message({ data: { token: 'test', ...message } });
   return { get, controls, messages, state, receive };
 }
+test('旧板块页面缺少讨论控件时仍可查看列表和详情', () => {
+  const h = ui('discussion-close');
+  h.state(1);
+  h.get('rows').children[0].fire('click');
+  assert.match(h.get('detail').textContent, /板块0.*成交额/);
+  assert.equal(h.messages.some(m => m.action === 'discussion'), false);
+});
+test('快来源先展示，增量合并不打断播放，单源失败仍保留短评并列出来源', () => {
+  const h = ui();
+  h.state(3);
+  h.get('rows').children[0].fire('click');
+  const update = { type: 'comments', symbol: 'BK1000', enabled: true, supported: true };
+  const fast = { text: '板块讨论一', source: '百度股市通' };
+  const next = { text: '板块讨论二', source: '百度股市通' };
+  const slow = { text: '板块讨论三', source: '东方财富股吧' };
+  const lane = h.get('discussion-lane');
+  h.receive({ ...update, status: 'loading', items: [fast, next] });
+  assert.match(h.get('discussion-status').textContent, /正在获取其他来源/);
+  lane.children[0].fire('animationend');
+  const playing = lane.children[0];
+  h.receive({ ...update, status: 'ready', items: [slow, fast, next] });
+  assert.equal(lane.children[0], playing, '正在滚动的第二条保持同一 DOM 节点');
+  playing.fire('animationend');
+  assert.equal(lane.children[0].textContent, '东方财富股吧 · 板块讨论三');
+  lane.children[0].fire('animationend');
+  assert.equal(lane.children.length, 0);
+  h.receive({ ...update, status: 'ready', items: [fast, next], unavailable: ['东方财富股吧'] });
+  assert.equal(lane.children.length, 0, '已播的讨论不重放');
+  assert.equal(h.get('discussion-list').children.length, 2);
+  assert.equal(h.get('discussion-status').textContent, '东方财富股吧暂不可用');
+});
+test('板块列表和云图按选中项显示专属弹幕，更新行情、切换、关闭互不干扰', () => {
+  const h = ui();
+  h.state(3);
+  assert.equal(h.messages.some(m => m.action === 'discussion'), false);
+  h.get('rows').children[0].fire('click');
+  assert.equal(h.messages.at(-1).value, 'BK1000');
+  assert.equal(h.get('detail-name').textContent, '板块0');
+  const comment = { type: 'comments', symbol: 'BK1000', enabled: true, supported: true, status: 'ready',
+    items: [{ text: '<img> 讨论', author: '股友', source: '板块股吧', time: '09:30' }, { text: '第二条', source: '板块股吧' }] };
+  h.receive(comment);
+  assert.equal(h.get('discussion-summary').textContent, '讨论 2 条');
+  const [body, metadata] = h.get('discussion-list').children[0].children;
+  assert.equal(body.textContent, '<img> 讨论');
+  assert.equal(body.children.length, 0);
+  assert.equal(metadata.children[0].textContent, '板块股吧');
+  assert.equal(metadata.children[1].textContent, '股友');
+  assert.equal(h.get('discussion-lane').children[0].textContent, '板块股吧 · <img> 讨论');
+  h.get('discussion-lane').children[0].fire('animationend');
+  assert.equal(h.get('discussion-lane').children[0].textContent, '板块股吧 · 第二条');
+  h.state(3);
+  assert.equal(h.get('detail').hidden, false);
+  assert.equal(h.messages.filter(m => m.action === 'discussion').length, 1);
+  h.get('rows').children[1].fire('click');
+  h.receive(comment);
+  assert.equal(h.get('discussion-lane').children.length, 0);
+  h.receive({ ...comment, symbol: 'BK1001' });
+  h.get('discussion-toggle').fire('click');
+  assert.equal(h.messages.at(-1).action, 'discussion-enabled');
+  assert.equal(h.messages.at(-1).value.enabled, false);
+  assert.equal(h.get('discussion-lane').children.length, 0);
+  h.get('discussion-close').fire('click');
+  assert.equal(h.get('detail').hidden, true);
+  assert.equal(h.messages.at(-1).value, '');
+  h.controls['[data-view]'][1].fire('click');
+  h.state(3, 1, 'percent', '', 'industry', 'gainers', 'heatmap');
+  h.get('heatmap').children[0].fire('click');
+  const code = h.messages.at(-1).value;
+  assert.match(code, /^BK/);
+  h.receive({ ...comment, symbol: code, items: [], notice: '未找到同分类同名板块' });
+  assert.equal(h.get('discussion-status').textContent, '未找到同分类同名板块');
+});
 test('板块列表分页、筛选和排序向后端发送正确查询，排名保持连续', async () => {
   const h = ui();
   h.state(63);

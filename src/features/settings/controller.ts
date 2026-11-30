@@ -121,7 +121,7 @@ const LABELS = {
   'stocks.trendDisplay': '列表趋势',
   'stocks.volumeComparison': '列表七日均量对比',
   'charts.defaultMode': '默认图表',
-  'charts.commentsEnabled': '个股股评弹幕',
+  'charts.commentsEnabled': '个股与板块弹幕',
   'globalIndices.enabled': '显示全球指数',
   'globalIndices.symbols': '关注的指数',
   'funds.enabled': '显示基金',
@@ -177,7 +177,7 @@ const HELP = {
   'stocks.volumeComparison':
     '对比前7个完整交易日均量：超过1.2倍放量，低于0.8倍缩量。A股、港股盘中按交易进度预估，收盘按实际量；美股盘中仅显示累计比例。',
   'charts.defaultMode': '下次新打开详情标签时使用；已经打开的标签保留当前图表。',
-  'charts.commentsEnabled': '打开 A 股个股详情时显示东方财富股吧的纯文字短评，自动跳过长帖和带图帖。也可在图表上开关。',
+  'charts.commentsEnabled': '个股展示多平台短评，板块展示所选板块讨论区的短评。跳过长帖和带图帖，两个页面共用这个开关。',
   'globalIndices.enabled': '启用全球指数栏目。',
   'funds.enabled': '启用净值和持仓收益栏目。',
   'commodities.enabled': '查看黄金、原油、铜银等全球商品参考行情。',

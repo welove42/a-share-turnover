@@ -5,6 +5,8 @@ import { CATEGORIES, DIRECTIONS } from './data';
 import { SectorBoardProvider, type BoardSnapshot, type BoardQuery } from './board-data';
 import { boardHtml } from './board-view';
 import { withSectorDeadline } from './request';
+import { ChartComments } from '../charts/comment-session';
+import { loadSectorComments, supportsSectorComments } from './comments';
 
 /** 只获取当前列表页或云图所需行情，按查询条件分开缓存。 */
 export class SectorBoard implements vscode.Disposable {
@@ -24,9 +26,16 @@ export class SectorBoard implements vscode.Disposable {
   private sent = '';
   private lastCategory = '';
   private lastDirection = '';
+  private readonly comments: ChartComments;
+  private displayedRows = new Map<string, string>();
+  private selectedCode = '';
   private query: BoardQuery = { view: 'table', page: 1, sort: 'percent', direction: 'gainers', search: '', mapSort: 'amount' };
-  constructor(private owner: any, private provider = new SectorBoardProvider()) {
+  constructor(private owner: any, private provider = new SectorBoardProvider(), commentProvider = { load: loadSectorComments }) {
     this.provider.attach?.(owner.context.globalState);
+    this.comments = new ChartComments({
+      load: (code, signal, onPartial) =>
+        commentProvider.load(code, signal, this.displayedRows.get(code), this.owner.category, onPartial)
+    }, () => owner.now(), supportsSectorComments);
   }
   open() {
     if (this.disposed || this.owner.hidden || !this.owner.enabled) return;
@@ -44,8 +53,14 @@ export class SectorBoard implements vscode.Disposable {
     this.token = randomBytes(24).toString('hex');
     this.listeners = [
       panel.webview.onDidReceiveMessage((m) => void this.receive(m)),
-      panel.onDidChangeViewState(() => { if (panel.visible) this.update(); else this.cancel(); }),
-      panel.onDidDispose(() => { this.cancel(); clearInterval(this.timer); this.panel = undefined; this.ready = false; this.listeners.forEach((l) => l.dispose()); this.listeners = []; })
+      panel.onDidChangeViewState(() => {
+        if (panel.visible) { this.update(); this.showDiscussion(); }
+        else { this.cancel(); this.comments.cancel(); }
+      }),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('aShareTurnover.charts.commentsEnabled')) this.showDiscussion();
+      }),
+      panel.onDidDispose(() => { this.cancel(); this.clearSelection(); this.displayedRows.clear(); clearInterval(this.timer); this.panel = undefined; this.ready = false; this.listeners.forEach((l) => l.dispose()); this.listeners = []; })
     ];
     panel.webview.html = boardHtml(panel.webview, context, this.token);
     this.timer = setInterval(() => {
@@ -60,16 +75,40 @@ export class SectorBoard implements vscode.Disposable {
     const signature = `${key}:${this.owner.direction}:${JSON.stringify(this.query)}:${data?.source || ''}:${data?.fetchedAt || 0}:${stale}`;
     if (this.sent === signature) return;
     this.sent = signature;
+    this.displayedRows = new Map(data?.rows.map((row) => [row.code, row.name]));
+    if (!this.displayedRows.has(this.selectedCode)) this.clearSelection();
     this.send({ type: 'state', category: this.owner.category, direction: this.owner.direction, query: { ...this.query }, data, stale });
   }
   async receive(m: any) {
-    if (!this.panel || m?.token !== this.token || this.owner.hidden) return;
+    if (!this.panel?.visible || m?.token !== this.token || this.owner.hidden || !this.owner.enabled) return;
     if (m.action === 'ready') { this.ready = true; this.update(); return; }
     if (m.action === 'refresh') { this.update(true); return; }
+    if (m.action === 'discussion' && this.ready) {
+      if (m.value === '') { this.clearSelection(); return; }
+      if (!this.displayedRows.has(m.value)) return;
+      this.selectedCode = m.value;
+      this.showDiscussion();
+      return;
+    }
+    if (m.action === 'discussion-enabled' && this.ready && this.selectedCode && supportsSectorComments(this.selectedCode) &&
+      m.value?.code === this.selectedCode && typeof m.value.enabled === 'boolean') {
+      if (!m.value.enabled) this.comments.cancel();
+      const code = this.selectedCode;
+      const config = vscode.workspace.getConfiguration('aShareTurnover');
+      if (config.get('charts.commentsEnabled', true) === m.value.enabled) { this.showDiscussion(); return; }
+      const target = config.inspect?.('charts.commentsEnabled')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+      try { await config.update('charts.commentsEnabled', m.value.enabled, target); }
+      catch {
+        this.showDiscussion();
+        this.send({ type: 'discussion-error', code, message: '弹幕开关未能保存，请检查插件设置。' });
+      }
+      return;
+    }
     if (m.action === 'query') {
       const v = m.value;
       if (!v || !['table', 'heatmap'].includes(v.view) || !['percent', 'amount', 'volume'].includes(v.sort) || (v.mapSort !== undefined && !['amount', 'gainers', 'losers'].includes(v.mapSort)) || !Number.isInteger(v.page) || v.page < 1 || v.page > 100 || typeof v.search !== 'string' || v.search.length > 40) return;
       this.query = { view: v.view, page: v.page, sort: v.sort, search: v.search.trim(), direction: this.owner.direction, mapSort: v.mapSort || 'amount' };
+      this.clearSelection();
       // 页面主动请求时必须回送状态，即便命中同一份缓存也要结束加载态。
       this.sent = '';
       this.update(); return;
@@ -77,14 +116,28 @@ export class SectorBoard implements vscode.Disposable {
     if (m.action === 'category' && Object.hasOwn(CATEGORIES, m.value)) return this.configure('sectors.category', m.value);
     if (m.action === 'direction' && Object.hasOwn(DIRECTIONS, m.value)) return this.configure('sectors.direction', m.value);
   }
+  private clearSelection() {
+    this.selectedCode = '';
+    this.comments.cancel();
+  }
+  private showDiscussion() {
+    const code = this.selectedCode;
+    if (!code || !this.panel?.visible || !this.ready || this.disposed || this.owner.hidden || !this.owner.enabled) return;
+    const enabled = vscode.workspace.getConfiguration('aShareTurnover').get('charts.commentsEnabled', true);
+    void this.comments.show(code, enabled, (message) => {
+      if (this.selectedCode === code) this.send(message);
+    });
+  }
   private async configure(key: string, value: string) {
     const config = vscode.workspace.getConfiguration('aShareTurnover');
     const target = config.inspect?.(key)?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
     try { await config.update(key, value, target); } catch (e) { this.send({ type: 'error', message: `切换失败：${e.message}` }); }
   }
   update(force = false) {
+    if (!this.owner.enabled) this.clearSelection();
     if (this.disposed || this.owner.hidden || !this.owner.enabled || !this.panel?.visible || !this.ready) return;
     if (this.lastCategory !== this.owner.category || this.lastDirection !== this.owner.direction) {
+      this.clearSelection();
       this.query.page = 1;
       if (this.lastDirection !== this.owner.direction) this.query.sort = 'percent';
       this.query.direction = this.owner.direction;

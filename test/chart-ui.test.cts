@@ -169,7 +169,7 @@ test('弹幕按个股展示纯文本，隐藏及关闭立即停止，同一份�
   p.receive(state);
   assert.equal(get('comment-toggle').getAttribute('aria-checked'), 'true');
   assert.equal(get('comment-list').children.length, 2);
-  assert.match(get('comment-list').textContent, /<img onerror=alert\(1\)>.*股友.*10:00.*东方财富股吧/);
+  assert.match(get('comment-list').textContent, /<img onerror=alert\(1\)>.*东方财富股吧.*股友.*10:00/);
   assert.equal(get('local-comments').children[0].children.length, 0);
   assert.equal(get('local-comments').children[0].textContent, '东方财富股吧 · <img onerror=alert(1)>');
   get('local-comments').children[0].dispatch('animationend');
@@ -199,9 +199,36 @@ test('弹幕按个股展示纯文本，隐藏及关闭立即停止，同一份�
   assert.match(get('comment-status').textContent, /无法获取/);
   p.receive({ ...state, status: 'ready', items: [] });
   assert.equal(get('comment-status').textContent, '暂无符合条件的纯文字短评');
+  p.receive({ ...state, status: 'loading', items: [state.items[0]] });
+  const playing = get('web-comments').children[0];
+  p.receive({ ...state, unavailable: ['暂离的平台'] });
+  assert.equal(get('web-comments').children[0], playing);
+  assert.equal(get('comment-status').textContent, '暂离的平台暂不可用');
+  playing.dispatch('animationend');
+  assert.match(get('web-comments').textContent, /第二条讨论/);
   p.receive({ ...state, supported: false });
   assert.equal(get('comment-controls').hidden, true);
   assert.equal(get('comment-list').children.length, 0);
+});
+
+test('股评正文、来源及作者单独排版，紧凑日期使用北京时间且保留完整发布时间', () => {
+  const p = page();
+  p.advance(Date.parse('2026-11-30T16:05:00Z'));
+  const stamps = ['2026-12-01 00:02:49', '2026-11-30 22:45:04', '2026-11-27 09:38:17'];
+  p.receive({ type: 'comments', symbol: p.document.body.dataset.symbol, enabled: true, supported: true, status: 'ready',
+    items: stamps.map(time => ({ source: '新浪股市汇', text: '只显示<文字>', author: '股友', time })) });
+  const rows = p.nodes.get('comment-list').children;
+  assert.equal(p.nodes.get('comment-summary').textContent, '讨论 3 条');
+  assert.deepEqual(rows.map(row => row.children[1].children[2].textContent), ['今天 00:02', '昨天 22:45', '11-27 09:38']);
+  const [body, byline] = rows[0].children;
+  assert.equal(body.tag, 'p');
+  assert.equal(body.textContent, '只显示<文字>');
+  assert.equal(body.children.length, 0);
+  assert.equal(byline.children[0].dataset.source, '新浪股市汇');
+  assert.equal(byline.children[1].textContent, '股友');
+  assert.equal(byline.children[2].tag, 'time');
+  assert.equal(byline.children[2].getAttribute('datetime'), '2026-12-01T00:02:49+08:00');
+  assert.equal(byline.children[2].title, '2026-12-01 00:02:49（北京时间）');
 });
 
 test('编辑器切换网页图表合并快速选择，重复选择不重载，连续刷新限频', () => {

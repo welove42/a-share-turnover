@@ -448,6 +448,7 @@ test('首次详情默认内置分时，设置与显式类型可覆盖，HTML不�
     let s = h.c.panels.get('sh600105');
     assert.equal(s.mode, 'intraday');
     assert.doesNotMatch(s.panel.webview.html, /<iframe[^>]+\ssrc=/);
+    assert.match(s.panel.webview.html, /<a [^>]*href="https:\/\/www\.xueqiu\.com\/S\/SH600105\/hots"/);
     assert.ok(s.panel.webview.html.indexOf('id="detail"') < s.panel.webview.html.indexOf('id="plot"'));
     assert.match(
       s.panel.webview.html,

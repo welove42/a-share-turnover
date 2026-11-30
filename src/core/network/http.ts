@@ -8,7 +8,12 @@ export class HttpError extends Error {
   }
 }
 
-function requestBuffer(url: string, signal?: AbortSignal, headers: OutgoingHttpHeaders = {}): Promise<Buffer> {
+function requestBuffer(
+  url: string,
+  signal?: AbortSignal,
+  headers: OutgoingHttpHeaders = {},
+  form?: URLSearchParams
+): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout>;
     const finish = (error: Error | null, value?: Buffer) => {
@@ -16,15 +21,24 @@ function requestBuffer(url: string, signal?: AbortSignal, headers: OutgoingHttpH
       if (error) reject(error);
       else resolve(value!);
     };
-    const request = https.get(
+    const body = form?.toString();
+    const open = body === undefined ? https.get : https.request;
+    const request = open(
       url,
       {
         signal,
+        ...(body === undefined ? {} : { method: 'POST' }),
         headers: {
           Referer: 'https://gu.qq.com/',
           'User-Agent': 'A-Share-Turnover-VSCode/1.1',
           Accept: '*/*',
-          ...headers
+          ...headers,
+          ...(body === undefined
+            ? {}
+            : {
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'Content-Length': Buffer.byteLength(body)
+              })
         }
       },
       (response) => {
@@ -47,6 +61,7 @@ function requestBuffer(url: string, signal?: AbortSignal, headers: OutgoingHttpH
     );
     request.on('error', (error) => finish(error));
     timer = setTimeout(() => request.destroy(new Error('数据请求超时（8秒）')), 8000);
+    if (body !== undefined) request.end(body);
   });
 }
 

@@ -14,7 +14,15 @@ function fixture(enabled = true) {
     now: () => new Date(time),
     provider: { load: async () => ({ bars: [] }) },
     commentProvider: {
-      load: (symbol, signal) => new Promise((resolve, reject) => requests.push({ symbol, signal, resolve, reject }))
+      load: (symbol, signal) =>
+        new Promise((resolve, reject) =>
+          requests.push({
+            symbol,
+            signal,
+            resolve: (items) => resolve({ items, unavailable: [] }),
+            reject
+          })
+        )
     }
   });
   const open = async (symbol, mode = 'eastmoney') => {
