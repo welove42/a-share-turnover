@@ -5,7 +5,7 @@ const fs = require('node:fs'),
   path = require('node:path'),
   vm = require('node:vm');
 
-function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105' } = {}) {
+function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105', missing = [], failBinding = '' } = {}) {
   const nodes = new Map(),
     messages = [],
     receivers = [],
@@ -51,6 +51,7 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
         for (const fn of listeners.get(key) || []) fn({ target: value, preventDefault() {}, ...event });
       },
       addEventListener(key, fn) {
+        if (id === failBinding) throw new Error('控件初始化失败');
         if (!listeners.has(key)) listeners.set(key, []);
         listeners.get(key).push(fn);
       },
@@ -97,7 +98,7 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
     body,
     hidden: false,
     addEventListener: (event, fn) => body.addEventListener(event, fn),
-    getElementById: (id) => nodes.get(id) || node(id),
+    getElementById: (id) => missing.includes(id) ? null : nodes.get(id) || node(id),
     createElement: (tag) => node(tag),
     createElementNS: (_, tag) => node(tag),
     createDocumentFragment: () => node('fragment'),
@@ -245,6 +246,36 @@ const longHistory = Array.from({ length: 4400 }, (_, i) => ({
   time: new Date(Date.UTC(2008, 7, 18 + i)).toISOString().slice(0, 10)
 }));
 const historyData = (bars) => ({ symbol: 'sh600105', mode: 'daily', adjustment: '前复权', bars });
+
+test('弹幕控件缺失或初始化失败，主图仍就绪并显示日K', () => {
+  for (const broken of [
+    { missing: ['local-comments', 'web-comments', 'comment-controls', 'comment-toggle'] },
+    { missing: ['comment-status'] },
+    { failBinding: 'comment-toggle' }
+  ]) {
+    const p = page(broken);
+    assert.equal(p.messages[0].action, 'ready');
+    assert.equal(p.messages[0].comments, false);
+    p.receive({ type: 'comments', symbol: 'sh600105', enabled: true, supported: true, status: 'ready', items: [] });
+    p.receive({ type: 'select-mode', mode: 'daily' });
+    assert.equal(p.messages.at(-1).action, 'mode-ready');
+    p.receive({ type: 'data', data: historyData(sampleBars) });
+    assert.ok(rendered(p).length > 10);
+  }
+  assert.throws(() => page({ missing: ['indicator-guide-title'] }), /页面缺少元素：indicator-guide-title/);
+});
+
+test('弹幕播放出错时切图应答仍到达宿主，后续日K仍绘制', () => {
+  const p = page();
+  p.nodes.get('web-comments').replaceChildren = () => { throw new Error('弹幕轨道故障'); };
+  assert.throws(() => p.receive({ type: 'select-mode', mode: 'eastmoney' }), /弹幕轨道故障/);
+  assert.equal(p.messages.at(-1).mode, 'eastmoney');
+  assert.throws(() => p.receive({ type: 'select-mode', mode: 'daily' }), /弹幕轨道故障/);
+  assert.equal(p.messages.at(-1).action, 'mode-ready');
+  assert.equal(p.messages.at(-1).mode, 'daily');
+  p.receive({ type: 'data', data: historyData(sampleBars) });
+  assert.ok(rendered(p).length > 10);
+});
 
 test('缓存K线照常绘制并显示实际获取时间，后续失败保留原图', () => {
   const p = page({ mode: 'daily' });

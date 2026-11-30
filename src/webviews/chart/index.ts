@@ -1,6 +1,7 @@
 /** 图表在浏览器本地绘制；切换副图无需请求网络，价格与成交量保持各自的缩放范围。 */
 import type { PriceBar, IndicatorLine, IndicatorSeries } from '../../shared/types';
 import { renderEtfReference, type EtfReferenceData } from './etf-reference';
+import { attachChartComments } from './comments';
 import { MAX_HISTORY_BARS, supportsHistory } from '../../features/charts/history';
 interface ChartData extends EtfReferenceData {
   symbol: string;
@@ -50,21 +51,7 @@ interface HoverState {
   panel: string;
 }
 import { elements, isFiniteNumber } from '../shared/dom';
-interface CommentItem {
-  text: string;
-  source: string;
-  author: string;
-  time: string;
-}
 interface PageElements {
-  'comment-controls': HTMLElement;
-  'comment-toggle': HTMLButtonElement;
-  'comment-details': HTMLDetailsElement;
-  'comment-summary': HTMLElement;
-  'comment-list': HTMLUListElement;
-  'comment-status': HTMLElement;
-  'local-comments': HTMLElement;
-  'web-comments': HTMLElement;
   'web-chart': HTMLElement;
   eastmoney: HTMLIFrameElement;
   local: HTMLElement;
@@ -163,70 +150,6 @@ import * as marketIndicators from '../../shared/indicators';
       format: (value: number | null) => string;
     }[] = [];
   const send = (action, extra = {}) => vscode.postMessage({ action, token, ...extra });
-  let comments: CommentItem[] = [],
-    commentIndex = 0;
-  const commentLanes = [$('local-comments'), $('web-comments')];
-  function playComment() {
-    for (const lane of commentLanes) {
-      lane.hidden = true;
-      lane.replaceChildren();
-    }
-    const item = comments[commentIndex];
-    if (!item || document.hidden) return;
-    const lane = isWebMode(mode) ? $('web-comments') : $('local-comments');
-    const pill = document.createElement('span');
-    pill.className = 'comment-item';
-    pill.textContent = [item.source, item.text].filter(Boolean).join(' · ');
-    pill.addEventListener(
-      'animationend',
-      () => {
-        if (pill.parentElement !== lane) return;
-        commentIndex++;
-        playComment();
-      },
-      { once: true }
-    );
-    lane.append(pill);
-    lane.hidden = false;
-  }
-  function showComments(message) {
-    if (message.symbol !== symbol) return;
-    const { supported, enabled, status } = message;
-    $('comment-controls').hidden = !supported;
-    $('comment-toggle').setAttribute('aria-checked', String(enabled === true));
-    $('comment-toggle').disabled = !supported;
-    comments = supported && enabled && Array.isArray(message.items) ? message.items : [];
-    commentIndex = 0;
-    const rows = comments.map((item) => {
-      const li = document.createElement('li');
-      li.textContent = item.text;
-      const byline = document.createElement('span');
-      byline.className = 'comment-byline';
-      byline.textContent = [item.author, item.time, item.source].filter(Boolean).join(' · ');
-      li.append(byline);
-      return li;
-    });
-    $('comment-list').replaceChildren(...rows);
-    $('comment-details').hidden = !rows.length;
-    if (!rows.length) $('comment-details').open = false;
-    $('comment-summary').textContent = `查看 ${rows.length} 条股评`;
-    let hint = '';
-    if (supported && enabled) {
-      if (status === 'error') hint = rows.length ? '更新失败，显示上次股评' : '暂时无法获取股评';
-      else if (status === 'loading') hint = '正在获取股评…';
-      else if (status === 'ready' && !rows.length) hint = '暂无符合条件的纯文字短评';
-    }
-    $('comment-status').textContent = hint;
-    playComment();
-  }
-  $('comment-toggle').addEventListener('click', () => {
-    if ($('comment-toggle').disabled) return;
-    const enabled = $('comment-toggle').getAttribute('aria-checked') !== 'true';
-    if (!enabled) showComments({ symbol, supported: true, enabled, status: 'idle', items: [] });
-    $('comment-toggle').disabled = true;
-    send('set-comments', { enabled });
-  });
-  document.addEventListener('visibilitychange', playComment);
   const remember = () => vscode.setState({ mode, range });
   const precision = /^(sh5|sz1)/.test(symbol || '') ? 3 : 2;
   const price = (value) => Number(value).toFixed(precision);
@@ -316,7 +239,6 @@ import * as marketIndicators from '../../shared/indicators';
     $('zoom-tools').hidden = isIntraday(mode) || isWebMode(mode);
     $('history-tools').hidden = !supportsHistory(mode);
     if (changed) {
-      playComment();
       windowEnd = null;
       pendingEnd = null;
       historyBusy = false;
@@ -1147,10 +1069,6 @@ import * as marketIndicators from '../../shared/indicators';
   window.addEventListener('message', (event) => {
     const message = event.data;
     if (!message || message.token !== token) return;
-    if (message.type === 'comments') {
-      showComments(message);
-      return;
-    }
     if (message.type === 'select-indicator' && ['macd', 'kdj', 'rsi', 'none'].includes(message.indicator)) {
       indicator = message.indicator;
       updateIndicatorControls();
@@ -1237,5 +1155,11 @@ import * as marketIndicators from '../../shared/indicators';
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => draw()).observe($('plot'));
   window.addEventListener('pagehide', cancelWebLoad);
   updateIndicatorControls();
-  send('ready', { comments: true });
+  let comments = false;
+  try {
+    comments = attachChartComments(token, symbol, () => isWebMode(mode), (enabled) => send('set-comments', { enabled }));
+  } catch (error) {
+    console.warn('股评弹幕初始化失败', error);
+  }
+  send('ready', { comments });
 })();

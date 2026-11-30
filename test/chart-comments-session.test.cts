@@ -20,7 +20,10 @@ function fixture(enabled = true) {
   const open = async (symbol, mode = 'eastmoney') => {
     await c.open(symbol, mode);
     const state = c.panels.get(symbol);
-    if (!state.ready) c.receive(state, { action: 'ready', comments: true, token: state.token });
+    if (!state.ready) {
+      c.receive(state, { action: 'ready', comments: true, token: state.token });
+      c.receive(state, { action: 'mode-ready', mode: state.mode, token: state.token });
+    }
     return state;
   };
   return {
@@ -35,6 +38,77 @@ function fixture(enabled = true) {
 }
 const comments = (s) => s.panel.webview.messages.filter((m) => m.type === 'comments');
 const item = (id) => ({ id, text: '测试评论', time: '2026-11-30 10:29:00', source: '测试', author: '股友' });
+
+test('个股详情先请求主图，股评、实时行情和历史换手率挂起时仍能显示首批价格', async () => {
+  const h = harness();
+  const { ChartController } = h.load('../dist/features/charts/controller.js');
+  const price = Promise.withResolvers();
+  const quote = Promise.withResolvers();
+  const rates = Promise.withResolvers();
+  const discussion = Promise.withResolvers();
+  const started = [];
+  const symbol = 'sh600105';
+  const mode = 'daily';
+  const c = new ChartController(h.context, {
+    provider: {
+      load: () => {
+        started.push('price');
+        return price.promise;
+      },
+      loadHistoricalTurnover: () => {
+        started.push('rates');
+        return rates.promise;
+      }
+    },
+    quoteProvider: {
+      load: () => {
+        started.push('quote');
+        return quote.promise;
+      }
+    },
+    commentProvider: {
+      load: () => {
+        started.push('comments');
+        return discussion.promise;
+      }
+    }
+  });
+  try {
+    await c.open(symbol, mode);
+    const state = c.panels.get(symbol);
+    const token = state.token;
+    c.receive(state, { action: 'ready', comments: true, token });
+    assert.equal(state.panel.webview.messages.at(-1).type, 'select-mode');
+    c.receive(state, { action: 'mode-ready', mode: 'intraday', token });
+    assert.deepEqual(started, []);
+    const refresh = c.receive(state, { action: 'mode-ready', mode, token });
+    assert.deepEqual(started, ['price', 'comments']);
+    price.resolve({
+      symbol,
+      mode,
+      bars: [{ time: '2026-11-30', close: 44 }],
+      turnoverApplicable: true,
+      turnoverRate: null
+    });
+    await settle();
+    assert.deepEqual(started, ['price', 'comments', 'quote', 'rates']);
+    const first = state.panel.webview.messages.find((message) => message.type === 'data');
+    assert.equal(first.data.bars[0].close, 44);
+    assert.equal(first.data.historicalStatus, 'loading');
+    assert.equal(comments(state).at(-1).status, 'loading');
+    discussion.reject(new Error('股吧不可用'));
+    await settle();
+    assert.equal(comments(state).at(-1).status, 'error');
+    assert.equal(state.data.bars[0].close, 44);
+    assert.ok(!state.panel.webview.messages.some((message) => message.type === 'error'));
+    quote.resolve({ quotes: new Map() });
+    rates.resolve(new Map([['2026-11-30', 1.5]]));
+    await refresh;
+    assert.equal(state.data.bars[0].historicalTurnover, 1.5);
+  } finally {
+    c.dispose();
+  }
+});
 
 test('详情图共享开关，开启按股票加载，缓存一分钟且独立于行情轮询', async () => {
   const f = fixture(false);

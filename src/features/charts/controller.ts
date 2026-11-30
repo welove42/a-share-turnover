@@ -17,6 +17,7 @@ interface ChartPanel {
   mode: string;
   token: string;
   ready: boolean;
+  initialModeReady: boolean;
   commentsReady?: boolean;
   visible: boolean;
   generation: number;
@@ -105,6 +106,7 @@ class ChartController {
         existing.mode = nextMode;
         existing.data = null;
         existing.ready = false;
+        existing.initialModeReady = false;
         existing.commentsReady = false;
         existing.pendingRefresh = false;
         if (!isWebMode(nextMode)) existing.lastNativeMode = nextMode;
@@ -142,6 +144,7 @@ class ChartController {
       mode: availableMode(symbol, requestedMode || defaultMode),
       token: randomBytes(24).toString('hex'),
       ready: false,
+      initialModeReady: false,
       visible: panel.visible,
       generation: 0,
       lastAttempt: -Infinity,
@@ -161,8 +164,8 @@ class ChartController {
           this.comments.cancel();
           this.cancel(state);
         } else {
-          this.showComments(state);
           if (state.ready && !isWebMode(state.mode)) void this.refresh(state);
+          this.showComments(state);
         }
       })
     ];
@@ -180,7 +183,7 @@ class ChartController {
     return this.disposed ? undefined : [...this.panels.values()].find((state) => state.panel.visible);
   }
   private showComments(state: ChartPanel) {
-    if (this.disposed || this.hidden || !state.commentsReady || !state.panel.visible) return;
+    if (this.disposed || this.hidden || !state.initialModeReady || !state.commentsReady || !state.panel.visible) return;
     const enabled = vscode.workspace.getConfiguration('aShareTurnover').get('charts.commentsEnabled', true);
     void this.comments.show(state.symbol, enabled, (message) => this.send(state, message));
   }
@@ -345,8 +348,8 @@ class ChartController {
     }
     if (message.action === 'ready') {
       state.ready = true;
+      state.initialModeReady = false;
       state.commentsReady = message.comments === true;
-      this.showComments(state);
       this.send(state, { type: 'select-indicator', indicator: this.indicator });
       this.send(state, { type: 'select-mode', mode: state.mode });
       if (state.pendingRefresh) {
@@ -354,7 +357,12 @@ class ChartController {
         if (isWebMode(state.mode)) this.send(state, { type: 'refresh', mode: state.mode });
       }
     } else if (message.action === 'mode-ready' && state.ready && message.mode === state.mode) {
-      if (!isWebMode(state.mode)) return this.refresh(state);
+      const chart = isWebMode(state.mode) ? undefined : this.refresh(state);
+      if (!state.initialModeReady) {
+        state.initialModeReady = true;
+        this.showComments(state);
+      }
+      return chart;
     } else if (message.action === 'refresh' && state.ready && !isWebMode(state.mode)) return this.refresh(state, true);
   }
   cancel(state) {

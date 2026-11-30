@@ -108,7 +108,7 @@ function chartHtml(webview, context, symbol, token, mode = 'intraday') {
             <p id="range-info"></p>
             <p id="history-progress" role="status" aria-live="polite"></p>
             <p id="meta"></p>
-            <p id="status" role="status" aria-live="polite"></p>
+            <p id="status" role="status" aria-live="polite">正在加载行情图表…</p>
             <div id="plot" tabindex="0" role="group" aria-label="行情价格、成交量及技术指标">
               <svg id="svg" viewBox="0 0 1040 500" aria-hidden="true"></svg>
               <div id="local-comments" class="comment-lane" aria-hidden="true" hidden></div>
