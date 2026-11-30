@@ -11,7 +11,32 @@ select:focus-visible, #plot:focus-visible, .period-tools button:focus-visible, .
 select:focus { border-color: var(--vscode-focusBorder, #55b1ef); outline: none; box-shadow: none; }
 .note { color: var(--vscode-descriptionForeground, #9caec5); font-size: 12px; line-height: 1.7; }
 main { padding: 0; }
+#comment-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; max-width: 1500px; margin: 0 auto; padding: 8px 20px 4px; }
+#comment-toggle, #comment-summary { font: inherit; cursor: pointer; color: var(--vscode-foreground); }
+#comment-toggle { display: inline-flex; gap: 8px; align-items: center; line-height: 24px; padding: 0 6px; border-radius: 3px; border: 1px solid transparent; background: transparent; }
+#comment-toggle:hover, #comment-summary:hover { background: var(--vscode-toolbar-hoverBackground, #80808024); }
+#comment-toggle:focus-visible, #comment-summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.switch-track { width: 24px; height: 14px; padding: 2px; border: 1px solid var(--vscode-descriptionForeground); border-radius: 8px; display: flex; align-items: center; }
+.switch-track::before { content: ''; width: 8px; height: 8px; border-radius: 100%; background: var(--vscode-foreground); }
+#comment-toggle[aria-checked="true"] .switch-track { justify-content: flex-end; background: var(--vscode-button-background); border-color: var(--vscode-contrastActiveBorder, var(--vscode-button-background)); }
+#comment-toggle[aria-checked="true"] .switch-track::before { background: var(--vscode-button-foreground); }
+#comment-status, #comment-summary, .comment-byline { font-size: 12px; color: var(--vscode-descriptionForeground); }
+#comment-status:empty { display: none; }
+#comment-details[open] { flex-basis: 100%; }
+#comment-summary { width: fit-content; padding: 3px 5px; border-radius: 3px; }
+#comment-list { list-style: none; margin: 4px 0; padding: 0; max-height: 12rem; overflow: auto; }
+#comment-list li { padding: 6px 8px; overflow-wrap: anywhere; border-top: 1px solid var(--vscode-panel-border, #80808044); }
+.comment-byline { display: block; margin-top: 3px; }
+.comment-lane { position: absolute; top: 38px; left: 0; right: 0; height: 26px; overflow: hidden; container-type: inline-size; pointer-events: none; user-select: none; }
+.comment-item { display: inline-block; width: max-content; white-space: nowrap; padding: 2px 10px; border: 1px solid var(--vscode-panel-border, #80808044); border-radius: 12px; background: var(--vscode-editorHoverWidget-background, #202937); color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground)); font: 12px/18px var(--vscode-font-family, sans-serif); animation: comment-pass 12s linear both; }
+@keyframes comment-pass { from { transform: translateX(100cqw); } to { transform: translateX(-100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .comment-lane { height: auto; }
+  .comment-item { animation: none; box-sizing: border-box; max-width: calc(100% - 16px); margin-left: 8px; white-space: normal; overflow-wrap: anywhere; }
+}
+main:has(> #web-chart:not([hidden])) { display: flex; flex-direction: column; height: 100vh; }
 #web-chart { height: 100vh; overflow: auto; background: var(--vscode-editor-background, #151c28); }
+#web-chart { position: relative; flex: 1; min-height: 0; }
 iframe { display: block; width: 100%; min-width: 1000px; height: 100%; border: 0; background: white; color-scheme: light; filter: none; }
 /* Eastmoney is cross-origin. Adapt its rendered surface without reloading the
    document; hue rotation keeps rising/falling colors recognizably red/green. */

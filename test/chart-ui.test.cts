@@ -40,9 +40,11 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
       removeAttribute: (key) => attrs.delete(key),
       replaceChildren(...items) {
         ownText = '';
+        for (const child of this.children) child.parentElement = null;
         this.children = items;
       },
       append(...items) {
+        for (const child of items) child.parentElement = this;
         this.children.push(...items);
       },
       dispatch(key, event = {}) {
@@ -93,6 +95,8 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
   );
   const document = {
     body,
+    hidden: false,
+    addEventListener: (event, fn) => body.addEventListener(event, fn),
     getElementById: (id) => nodes.get(id) || node(id),
     createElement: (tag) => node(tag),
     createElementNS: (_, tag) => node(tag),
@@ -135,6 +139,7 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
     acquireVsCodeApi: () => ({ getState: () => saved, setState() {}, postMessage: (message) => messages.push(message) })
   });
   return {
+    document,
     nodes,
     buttons,
     indicatorButtons,
@@ -144,6 +149,59 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
     receive: (message) => receivers.forEach((fn) => fn({ data: { token: 'test-token', ...message } }))
   };
 }
+
+test('弹幕按个股展示纯文本，隐藏及关闭立即停止，同一份股评可用于网页和内置图表', () => {
+  const p = page(),
+    get = (id) => p.nodes.get(id);
+  assert.equal(p.messages[0].comments, true);
+  const state = {
+    type: 'comments',
+    symbol: 'sh600105',
+    enabled: true,
+    supported: true,
+    status: 'ready',
+    items: [
+      { id: '1', source: '东方财富股吧', author: '股友', text: '<img onerror=alert(1)>', time: '2026-11-30 10:00' },
+      { id: '2', source: '东方财富股吧', author: '股友', text: '第二条讨论', time: '2026-11-30 09:59' }
+    ]
+  };
+  p.receive(state);
+  assert.equal(get('comment-toggle').getAttribute('aria-checked'), 'true');
+  assert.equal(get('comment-list').children.length, 2);
+  assert.match(get('comment-list').textContent, /<img onerror=alert\(1\)>.*股友.*10:00.*东方财富股吧/);
+  assert.equal(get('local-comments').children[0].children.length, 0);
+  assert.equal(get('local-comments').children[0].textContent, '东方财富股吧 · <img onerror=alert(1)>');
+  get('local-comments').children[0].dispatch('animationend');
+  assert.match(get('local-comments').textContent, /第二条讨论/);
+  p.receive({ type: 'select-mode', mode: 'eastmoney' });
+  assert.equal(get('local-comments').hidden, true);
+  assert.match(get('web-comments').textContent, /第二条讨论/);
+  p.document.hidden = true;
+  p.document.body.dispatch('visibilitychange');
+  assert.equal(get('web-comments').children.length, 0);
+  p.document.hidden = false;
+  p.document.body.dispatch('visibilitychange');
+  assert.match(get('web-comments').textContent, /第二条讨论/);
+  const original = get('comment-list').textContent;
+  p.receive({ ...state, symbol: 'sz000001', items: [] });
+  p.receive({ ...state, token: 'wrong', items: [] });
+  assert.equal(get('comment-list').textContent, original);
+  get('comment-toggle').click();
+  assert.equal(get('web-comments').textContent, '');
+  assert.equal(get('comment-details').hidden, true);
+  assert.equal(p.messages.at(-1).action, 'set-comments');
+  assert.equal(p.messages.at(-1).enabled, false);
+  p.receive({ ...state, enabled: false, items: [] });
+  get('comment-toggle').click();
+  assert.equal(p.messages.at(-1).enabled, true);
+  p.receive({ ...state, status: 'error', items: [] });
+  assert.match(get('comment-status').textContent, /无法获取/);
+  p.receive({ ...state, status: 'ready', items: [] });
+  assert.equal(get('comment-status').textContent, '暂无符合条件的纯文字短评');
+  p.receive({ ...state, supported: false });
+  assert.equal(get('comment-controls').hidden, true);
+  assert.equal(get('comment-list').children.length, 0);
+});
 
 test('编辑器切换网页图表合并快速选择，重复选择不重载，连续刷新限频', () => {
   const p = page();

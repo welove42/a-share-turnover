@@ -6,6 +6,8 @@ import { normalizeSymbol, INDEX_SYMBOL, StockProvider, dailyExtremes } from '../
 import { POLL_MS, session, normalizeDate, timeToMinute } from '../turnover/market';
 import { ChartProvider, eastmoneyUrl, eastmoneyChartUrl, supportsChips } from './data';
 import { prependHistory, retainHistory, supportsHistory, MAX_HISTORY_BARS } from './history';
+import { StockCommentProvider, supportsStockComments } from './comments';
+import { ChartComments } from './comment-session';
 import type { StockQuote } from '../../shared/types';
 import type { InterestAction } from '../ai/interests';
 
@@ -15,6 +17,7 @@ interface ChartPanel {
   mode: string;
   token: string;
   ready: boolean;
+  commentsReady?: boolean;
   visible: boolean;
   generation: number;
   lastAttempt: number;
@@ -40,12 +43,15 @@ class ChartController {
   declare indicator: any;
   declare timer: NodeJS.Timeout;
   declare hidden: any;
+  private comments: ChartComments;
+  private commentsConfig: vscode.Disposable;
 
   constructor(
     context,
     {
       provider = new ChartProvider(),
       quoteProvider = new StockProvider(),
+      commentProvider = new StockCommentProvider(),
       quoteSnapshot = (_symbol: string): StockQuote | undefined => undefined,
       onOpen = (_symbol: string): void => {},
       onInteraction = (_symbol: string, _action: InterestAction, _value?: string): void => {},
@@ -68,6 +74,11 @@ class ChartController {
     this.disposed = false;
     const savedIndicator = context.globalState.get('chartIndicator', 'macd');
     this.indicator = INDICATORS.includes(savedIndicator) ? savedIndicator : 'macd';
+    this.comments = new ChartComments(commentProvider, now);
+    this.commentsConfig = vscode.workspace.onDidChangeConfiguration((change) => {
+      if (!change.affectsConfiguration('aShareTurnover.charts.commentsEnabled')) return;
+      for (const state of this.panels.values()) this.showComments(state);
+    });
     this.timer = setInterval(() => this.tick(), 1000);
   }
   resolve(element) {
@@ -87,12 +98,14 @@ class ChartController {
     if (existing) {
       const nextMode = availableMode(symbol, requestedMode || existing.mode);
       if (existing.symbol !== symbol) {
+        this.comments.cancel();
         this.cancel(existing);
         this.panels.clear();
         existing.symbol = symbol;
         existing.mode = nextMode;
         existing.data = null;
         existing.ready = false;
+        existing.commentsReady = false;
         existing.pendingRefresh = false;
         if (!isWebMode(nextMode)) existing.lastNativeMode = nextMode;
         existing.token = randomBytes(24).toString('hex');
@@ -100,8 +113,9 @@ class ChartController {
         this.panels.set(symbol, existing);
         existing.panel.title = `${this.name(symbol) || symbol} · 行情`;
         existing.panel.webview.html = chartHtml(existing.panel.webview, this.context, symbol, existing.token, nextMode);
-      } else if (requestedMode && nextMode !== existing.mode) {
-        this.changeMode(existing, nextMode);
+      } else {
+        if (requestedMode && nextMode !== existing.mode) this.changeMode(existing, nextMode);
+        if (existing.panel.visible) this.showComments(existing);
       }
       existing.panel.reveal();
       this.onOpen(symbol);
@@ -143,8 +157,13 @@ class ChartController {
       panel.onDidChangeViewState(() => {
         if (state.visible === panel.visible) return;
         state.visible = panel.visible;
-        if (!panel.visible) this.cancel(state);
-        else if (state.ready && !isWebMode(state.mode)) void this.refresh(state);
+        if (!panel.visible) {
+          this.comments.cancel();
+          this.cancel(state);
+        } else {
+          this.showComments(state);
+          if (state.ready && !isWebMode(state.mode)) void this.refresh(state);
+        }
       })
     ];
     panel.webview.html = chartHtml(panel.webview, this.context, symbol, state.token, state.mode);
@@ -159,6 +178,29 @@ class ChartController {
   visibleState() {
     // The title toolbar can be clicked in a visible but unfocused editor group.
     return this.disposed ? undefined : [...this.panels.values()].find((state) => state.panel.visible);
+  }
+  private showComments(state: ChartPanel) {
+    if (this.disposed || this.hidden || !state.commentsReady || !state.panel.visible) return;
+    const enabled = vscode.workspace.getConfiguration('aShareTurnover').get('charts.commentsEnabled', true);
+    void this.comments.show(state.symbol, enabled, (message) => this.send(state, message));
+  }
+  private async setComments(state: ChartPanel, enabled: boolean) {
+    const config = vscode.workspace.getConfiguration('aShareTurnover');
+    const key = 'charts.commentsEnabled';
+    if (config.get(key, true) === enabled) return this.showComments(state);
+    const target =
+      config.inspect?.(key)?.workspaceValue !== undefined
+        ? vscode.ConfigurationTarget.Workspace
+        : vscode.ConfigurationTarget.Global;
+    if (!enabled) this.comments.cancel();
+    try {
+      await config.update(key, enabled, target);
+    } catch {
+      if (this.panels.get(state.symbol) === state && state.panel.visible && !this.hidden && !this.disposed) {
+        this.showComments(state);
+        void privateUI.showErrorMessage('未能保存弹幕开关，请检查插件设置。');
+      }
+    }
   }
   changeMode(state, mode) {
     if (this.hidden || this.disposed) return;
@@ -274,6 +316,17 @@ class ChartController {
   }
   receive(state, message) {
     if (this.disposed || this.panels.get(state.symbol) !== state || !message || message.token !== state.token) return;
+    if (message.action === 'set-comments') {
+      if (
+        !this.hidden &&
+        state.commentsReady &&
+        state.panel.visible &&
+        supportsStockComments(state.symbol) &&
+        typeof message.enabled === 'boolean'
+      )
+        return this.setComments(state, message.enabled);
+      return;
+    }
     if (message.action === 'external') return this.openExternal(state.symbol, state.mode);
     if (message.action === 'history' && state.ready && supportsHistory(state.mode))
       return this.loadOlder(state, message.all === true);
@@ -292,6 +345,8 @@ class ChartController {
     }
     if (message.action === 'ready') {
       state.ready = true;
+      state.commentsReady = message.comments === true;
+      this.showComments(state);
       this.send(state, { type: 'select-indicator', indicator: this.indicator });
       this.send(state, { type: 'select-mode', mode: state.mode });
       if (state.pendingRefresh) {
@@ -582,6 +637,7 @@ class ChartController {
       : undefined;
   }
   close(state) {
+    this.comments.cancel();
     this.cancel(state);
     for (const listener of state.listeners) listener.dispose();
     if (this.panels.get(state.symbol) === state) this.panels.delete(state.symbol);
@@ -592,6 +648,7 @@ class ChartController {
   }
   dispose() {
     this.disposed = true;
+    this.commentsConfig.dispose();
     clearInterval(this.timer);
     this.cache.clear();
     for (const state of [...this.panels.values()]) {

@@ -654,6 +654,12 @@
           "scope": "application",
           "description": "自选行尾显示前7个完整交易日均量对比。大于1.2倍放量，小于0.8倍缩量；A股、港股盘中为按交易进度预估，收盘按实际成交量，美股盘中仅显示累计比例。"
         },
+        "aShareTurnover.charts.commentsEnabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "打开 A 股个股详情时显示东方财富股吧的纯文字短评，自动跳过长帖和带图帖。可在详情页直接关闭，关闭后停止获取。"
+        },
         "aShareTurnover.charts.defaultMode": {
           "type": "string",
           "enum": [
