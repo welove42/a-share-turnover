@@ -295,6 +295,124 @@ test('自定义颜色按模式展示，选色和 HEX 输入均保存，非法输
   assert.equal(article.hidden, true);
 });
 
+test('状态栏轮播按模式展示分组，分组改名或删除后动态更新选项', () => {
+  const p = page();
+  const groups = [
+    {
+      id: 'stocks',
+      title: '自选与图表',
+      actions: [],
+      fields: [
+        {
+          key: 'stocks.statusBarRotation',
+          label: '底部 A 股行情轮播',
+          type: 'select',
+          value: 'off',
+          options: ['off', 'all', 'group'].map((value) => ({ value, label: value }))
+        },
+        {
+          key: 'stocks.statusBarRotationGroup',
+          label: '轮播分组',
+          type: 'select',
+          value: 'ungrouped',
+          visibleWhen: { key: 'stocks.statusBarRotation', value: 'group' },
+          options: [{ value: 'ungrouped', label: '未分组（2 只）' }]
+        }
+      ]
+    }
+  ];
+  p.receive({ type: 'state', groups });
+  const all = () => descendants(p.nodes.get('sections'));
+  const mode = all().find((n) => n.id === 'field-stocks.statusBarRotation');
+  const group = all().find((n) => n.id === 'field-stocks.statusBarRotationGroup');
+  const article = all().find((n) => n.tag === 'article' && descendants(n).includes(group));
+  assert.equal(article.hidden, true);
+  mode.value = 'group';
+  mode.dispatch('change');
+  assert.equal(p.sent.at(-1).key, 'stocks.statusBarRotation');
+  assert.equal(p.sent.at(-1).value, 'group');
+  groups[0].fields[0].value = 'group';
+  p.receive({ type: 'result', key: 'stocks.statusBarRotation', ok: true });
+  p.receive({ type: 'state', groups });
+  assert.equal(article.hidden, false);
+  groups[0].fields[1].options = [
+    { value: 'watch', label: '观察（1 只）' },
+    { value: 'ungrouped', label: '未分组（1 只）' }
+  ];
+  p.receive({ type: 'state', groups });
+  assert.deepEqual(
+    group.children.map((o) => o.textContent),
+    ['观察（1 只）', '未分组（1 只）']
+  );
+  group.value = 'watch';
+  group.dispatch('change');
+  assert.equal(p.sent.at(-1).key, 'stocks.statusBarRotationGroup');
+  assert.equal(p.sent.at(-1).value, 'watch');
+  p.receive({ type: 'result', key: 'stocks.statusBarRotationGroup', ok: true });
+  groups[0].fields[1].value = 'watch';
+  groups[0].fields[1].options[0].label = '重点观察（1 只）';
+  p.receive({ type: 'state', groups });
+  assert.equal(group.value, 'watch');
+  assert.equal(group.children[0].textContent, '重点观察（1 只）');
+  groups[0].fields[1].options = [
+    { value: 'ungrouped', label: '未分组（2 只）' },
+    { value: 'watch', label: '分组已删除，请重新选择' }
+  ];
+  p.receive({ type: 'state', groups });
+  assert.equal(group.value, 'watch');
+  assert.equal(group.children[1].textContent, '分组已删除，请重新选择');
+  group.value = 'ungrouped';
+  group.dispatch('change');
+  assert.equal(p.sent.at(-1).value, 'ungrouped');
+});
+
+test('提交轮播分组时分组被删除，保存失败后恢复当前值和最新选项', () => {
+  const p = page();
+  const groups = [
+    {
+      id: 'stocks',
+      title: '自选与图表',
+      actions: [],
+      fields: [
+        {
+          key: 'stocks.statusBarRotation',
+          label: '底部 A 股行情轮播',
+          type: 'select',
+          value: 'group',
+          options: [{ value: 'group', label: '轮播指定分组' }]
+        },
+        {
+          key: 'stocks.statusBarRotationGroup',
+          label: '轮播分组',
+          type: 'select',
+          value: 'ungrouped',
+          visibleWhen: { key: 'stocks.statusBarRotation', value: 'group' },
+          options: [
+            { value: 'watch', label: '观察（1 只）' },
+            { value: 'ungrouped', label: '未分组（1 只）' }
+          ]
+        }
+      ]
+    }
+  ];
+  p.receive({ type: 'state', groups });
+  const all = () => descendants(p.nodes.get('sections'));
+  const group = all().find((n) => n.id === 'field-stocks.statusBarRotationGroup');
+  group.value = 'watch';
+  group.dispatch('change');
+  assert.equal(group.disabled, true);
+  groups[0].fields[1].options = [{ value: 'ungrouped', label: '未分组（2 只）' }];
+  p.receive({ type: 'state', groups });
+  p.receive({ type: 'result', key: 'stocks.statusBarRotationGroup', ok: false, error: '分组已不存在' });
+  assert.equal(group.disabled, false);
+  assert.equal(group.value, 'ungrouped');
+  assert.deepEqual(
+    group.children.map((o) => o.textContent),
+    ['未分组（2 只）']
+  );
+  assert.ok(all().some((n) => n.className === 'error' && n.textContent === '分组已不存在'));
+});
+
 test('Key直接在密码框输入，保存后清空草稿并遮挡；旧密钥不会作为表单值返回', () => {
   const p = page(),
     groups = aiModel();

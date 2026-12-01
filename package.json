@@ -596,6 +596,36 @@
           "scope": "application",
           "description": "底部显示的代码，默认上证指数；其他代码须已加入自选。点击底部行情可切换，删除已选个股后自动回到上证指数。"
         },
+        "aShareTurnover.stocks.statusBarRotation": {
+          "type": "string",
+          "enum": [
+            "off",
+            "all",
+            "group"
+          ],
+          "enumDescriptions": [
+            "关闭轮播",
+            "轮播全部 A 股自选",
+            "轮播指定 A 股分组"
+          ],
+          "default": "off",
+          "scope": "application",
+          "description": "底部行情可按间隔轮播全部 A 股自选，或只轮播指定分组。关闭时显示手动选择的股票或指数。"
+        },
+        "aShareTurnover.stocks.statusBarRotationGroup": {
+          "type": "string",
+          "default": "ungrouped",
+          "scope": "application",
+          "description": "选择状态栏轮播的 A 股分组；可在插件设置页从现有分组中选择，ungrouped 表示未分组。"
+        },
+        "aShareTurnover.stocks.statusBarRotationIntervalSeconds": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 300,
+          "scope": "application",
+          "description": "底部 A 股行情轮播间隔，单位为秒。只切换现有行情，不增加网络请求。"
+        },
         "aShareTurnover.stocks.hkSymbols": {
           "type": "array",
           "default": [],

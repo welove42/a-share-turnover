@@ -38,6 +38,9 @@ const GROUPS = [
       'stocks.usSymbols',
       'stocks.usGroups',
       'stocks.statusBarSymbol',
+      'stocks.statusBarRotation',
+      'stocks.statusBarRotationGroup',
+      'stocks.statusBarRotationIntervalSeconds',
       'stocks.sortBy',
       'stocks.trendDisplay',
       'stocks.volumeComparison',
@@ -117,6 +120,9 @@ const LABELS = {
   'stocks.hkSymbols': '港股自选',
   'stocks.usSymbols': '美股自选',
   'stocks.statusBarSymbol': '底部显示的股票 / 指数',
+  'stocks.statusBarRotation': '底部 A 股行情轮播',
+  'stocks.statusBarRotationGroup': '轮播分组',
+  'stocks.statusBarRotationIntervalSeconds': '轮播间隔（秒）',
   'stocks.sortBy': '自选排序',
   'stocks.trendDisplay': '列表趋势',
   'stocks.volumeComparison': '列表七日均量对比',
@@ -172,6 +178,10 @@ const HELP = {
   'temperature.colorize': '偏热用红色，偏冷用蓝色。',
   'stocks.enabled': '启用侧栏自选和底部股票行情。',
   'stocks.statusBarSymbol': '可选择上证指数或已添加的 A 股自选。',
+  'stocks.statusBarRotation':
+    '可轮播全部 A 股自选或指定分组；关闭时显示手动选择的股票或指数。轮播复用现有行情，不增加请求。',
+  'stocks.statusBarRotationGroup': '选择一个 A 股分组，包含未分组；分组为空时保留原底部行情。',
+  'stocks.statusBarRotationIntervalSeconds': '每隔指定秒数切换一只 A 股自选，支持 1–300 秒。',
   'stocks.sortBy': '选择手动顺序时，可在侧栏拖动个股排序。',
   'stocks.trendDisplay': '在行尾显示基于5日、10日均线的短线趋势，可关闭；保留原生列表交互。',
   'stocks.volumeComparison':
@@ -281,6 +291,11 @@ function validate(key, value, read = (_key: string): any => undefined) {
   }
   if (key === 'stocks.statusBarSymbol' && value !== 'sh000001' && !read('stocks.symbols').includes(value))
     throw new Error('请先添加这只自选股');
+  if (key === 'stocks.statusBarRotationGroup' && value !== 'ungrouped') {
+    const groups = read('stocks.groups');
+    if (!Array.isArray(groups) || !groups.some((group) => group?.id === value))
+      throw new Error('分组已不存在，请选择现有 A 股分组');
+  }
   return value;
 }
 interface SettingField {
@@ -382,6 +397,15 @@ class SettingsController {
           const s = schema(key),
             c = vscode.workspace.getConfiguration('aShareTurnover').inspect?.(key);
           const grouping = Object.hasOwn(STOCK_MARKETS, key) && this.stocks?.groupingFor?.(STOCK_MARKETS[key]);
+          const rotationOptions =
+            key === 'stocks.statusBarRotationGroup'
+              ? (this.stocks?.groupingFor?.('a')?.buckets() || [
+                  { id: 'ungrouped', name: '未分组', symbols: [] }
+                ]).map((group) => ({ value: group.id, label: `${group.name}（${group.symbols.length} 只）` }))
+              : [];
+          const rotationGroupValue = key === 'stocks.statusBarRotationGroup' ? this.read(key) : '';
+          if (rotationGroupValue && !rotationOptions.some((option) => option.value === rotationGroupValue))
+            rotationOptions.push({ value: rotationGroupValue, label: '分组已删除，请重新选择' });
           const options =
             key === 'stocks.statusBarSymbol'
               ? [...new Set(['sh000001', ...this.read('stocks.symbols')])].map((value) => ({
@@ -391,10 +415,12 @@ class SettingsController {
                       ? '上证指数'
                       : `${this.lists['stocks.symbols']?.name(value) || this.stocks?.quotes.get(value)?.name || '名称待获取'} · ${value}`
                 }))
-              : (s.enum || s.items?.enum || []).map((value, i) => ({
-                  value,
-                  label: OPTIONS[key]?.[i] || (s.enumDescriptions || s.items?.enumDescriptions)?.[i] || value
-                }));
+              : key === 'stocks.statusBarRotationGroup'
+                ? rotationOptions
+                : (s.enum || s.items?.enum || []).map((value, i) => ({
+                    value,
+                    label: OPTIONS[key]?.[i] || (s.enumDescriptions || s.items?.enumDescriptions)?.[i] || value
+                  }));
           const isColor = COLOR_KEYS.has(key) && key !== 'stocks.colorMode';
           return {
             key,
@@ -416,7 +442,11 @@ class SettingsController {
             max: s.maximum,
             value: this.read(key),
             workspace: c?.workspaceValue !== undefined,
-            visibleWhen: isColor ? { key: 'stocks.colorMode', value: 'custom' } : undefined,
+            visibleWhen: isColor
+              ? { key: 'stocks.colorMode', value: 'custom' }
+              : key === 'stocks.statusBarRotationGroup'
+                ? { key: 'stocks.statusBarRotation', value: 'group' }
+                : undefined,
             ...(LISTS.has(key)
               ? {
                   addLabel: ADD_LABELS[key],
@@ -671,7 +701,7 @@ class SettingsController {
               const value = validate(
                 message.key,
                 message.type === 'reset' ? schema(message.key)?.default : message.value,
-                (key) => this.read(key)
+                (key) => (key === 'stocks.groups' && this.stocks ? this.stocks.groupingFor('a').groups : this.read(key))
               );
               if (message.key.startsWith('stocks.') && message.key !== 'stocks.enabled' && this.stocks)
                 await this.stocks.updateSetting(message.key, value);

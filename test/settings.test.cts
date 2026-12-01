@@ -107,6 +107,120 @@ test('市场设置可切换状态栏温度或涨跌家数，默认温度，拒�
   }
 });
 
+test('A 股状态栏轮播默认关闭，模式与间隔可保存、校验和恢复默认', async () => {
+  const { h, c, panel, send } = setup();
+  try {
+    const field = (key) =>
+      c
+        .model()
+        .find((g) => g.id === 'stocks')
+        .fields.find((f) => f.key === key);
+    const mode = field('stocks.statusBarRotation');
+    const group = field('stocks.statusBarRotationGroup');
+    const interval = field('stocks.statusBarRotationIntervalSeconds');
+    assert.equal(mode.value, 'off');
+    assert.deepEqual(
+      mode.options.map((o) => o.value),
+      ['off', 'all', 'group']
+    );
+    assert.match(mode.help, /不增加请求/);
+    assert.deepEqual(group.options, [{ value: 'ungrouped', label: '未分组（0 只）' }]);
+    assert.deepEqual(group.visibleWhen, { key: mode.key, value: 'group' });
+    assert.equal(interval.value, 5);
+    assert.equal(interval.min, 1);
+    assert.equal(interval.max, 300);
+    for (const value of ['all', 'group', 'off']) {
+      await send({ type: 'save', key: mode.key, value });
+      assert.equal(h.values.get('aShareTurnover.' + mode.key), value);
+    }
+    await send({ type: 'save', key: mode.key, value: 'invalid' });
+    assert.equal(panel.webview.messages.at(-1).ok, false);
+    assert.equal(h.values.get('aShareTurnover.' + mode.key), 'off');
+    for (const value of [1, 300]) {
+      await send({ type: 'save', key: interval.key, value });
+      assert.equal(h.values.get('aShareTurnover.' + interval.key), value);
+    }
+    for (const value of [0, 301, 1.5, '5', NaN]) {
+      await send({ type: 'save', key: interval.key, value });
+      assert.equal(panel.webview.messages.at(-1).ok, false);
+      assert.equal(h.values.get('aShareTurnover.' + interval.key), 300);
+    }
+    await send({ type: 'reset', key: interval.key });
+    assert.equal(h.values.get('aShareTurnover.' + interval.key), 5);
+    await send({ type: 'reset', key: mode.key });
+    assert.equal(h.values.get('aShareTurnover.' + mode.key), 'off');
+  } finally {
+    c.dispose();
+  }
+});
+
+test('轮播设置随 A 股分组增删改实时更新，拒绝失效分组且不请求行情', async () => {
+  const h = harness({
+    'aShareTurnover.stocks.symbols': ['sz002475', 'sz' + '000' + '002'],
+    'aShareTurnover.stocks.hkSymbols': ['hk00700'],
+    'aShareTurnover.stocks.usSymbols': ['usAAPL']
+  });
+  const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
+  const stocks = new WatchlistController(h.context);
+  const { SettingsController } = h.load('../dist/features/settings/controller.js');
+  const c = new SettingsController(h.context, { stocks, sources: [stocks] });
+  let requests = 0;
+  stocks.refresh = async () => requests++;
+  stocks.overseas.refreshAll = async () => requests++;
+  c.open();
+  const panel = h.panels[0];
+  const token = panel.webview.html.match(/data-token="([a-f0-9]+)"/)[1];
+  const send = async (message) => {
+    panel.webview.receive.fire({ token, ...message });
+    await c.queue;
+  };
+  const field = () =>
+    panel.webview.messages
+      .filter((m) => m.type === 'state')
+      .at(-1)
+      .groups.find((g) => g.id === 'stocks')
+      .fields.find((f) => f.key === 'stocks.statusBarRotationGroup');
+  try {
+    assert.equal(stocks.config.statusBarRotationGroup, 'ungrouped');
+    await send({ type: 'ready' });
+    assert.deepEqual(field().options, [{ value: 'ungrouped', label: '未分组（2 只）' }]);
+    const aId = await stocks.groupingFor('a').create('A 股关注');
+    const hkId = await stocks.groupingFor('hk').create('港股关注');
+    const usId = await stocks.groupingFor('us').create('美股关注');
+    await stocks.groupingFor('a').move('sz002475', aId);
+    assert.deepEqual(field().options, [
+      { value: aId, label: 'A 股关注（1 只）' },
+      { value: 'ungrouped', label: '未分组（1 只）' }
+    ]);
+    await send({ type: 'save', key: 'stocks.statusBarRotation', value: 'group' });
+    await send({ type: 'save', key: 'stocks.statusBarRotationGroup', value: aId });
+    await send({ type: 'save', key: 'stocks.statusBarRotationIntervalSeconds', value: 1 });
+    assert.equal(h.values.get('aShareTurnover.stocks.statusBarRotationGroup'), aId);
+    for (const id of [hkId, usId, 'missing']) {
+      await send({ type: 'save', key: 'stocks.statusBarRotationGroup', value: id });
+      assert.equal(panel.webview.messages.at(-1).ok, false);
+      assert.equal(h.values.get('aShareTurnover.stocks.statusBarRotationGroup'), aId);
+    }
+    await stocks.groupingFor('a').rename(aId, '长期持有');
+    assert.equal(field().options[0].label, '长期持有（1 只）');
+    await stocks.groupingFor('a').remove(aId);
+    assert.equal(field().value, aId);
+    assert.deepEqual(field().options, [
+      { value: 'ungrouped', label: '未分组（2 只）' },
+      { value: aId, label: '分组已删除，请重新选择' }
+    ]);
+    await send({ type: 'save', key: 'stocks.statusBarRotationGroup', value: aId });
+    assert.equal(panel.webview.messages.at(-1).ok, false);
+    await send({ type: 'save', key: 'stocks.statusBarRotationGroup', value: 'ungrouped' });
+    assert.equal(h.values.get('aShareTurnover.stocks.statusBarRotationGroup'), 'ungrouped');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(requests, 0);
+  } finally {
+    c.dispose();
+    stocks.dispose();
+  }
+});
+
 test('配色设置支持三种模式与 HEX 校验，恢复默认并提供条件颜色控件', async () => {
   const { h, c, panel, send } = setup();
   try {

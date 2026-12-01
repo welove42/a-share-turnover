@@ -42,7 +42,7 @@ async function activate(context) {
     onOpen: (symbol) => stocks.activity.clear(symbol),
     onInteraction: (symbol, action, value) => interests.record(symbol, action, value),
     quoteSnapshot: (symbol) => (!stocks.stale(symbol) ? stocks.quotes.get(symbol) : undefined),
-    selected: () => stocks.config.selected,
+    selected: () => stocks.displayedStatusSymbol(),
     name: (symbol) => stocks.quotes.get(symbol)?.name
   });
   const globals = new GlobalIndicesController(context, { log: (message) => controller.log(message) });
@@ -241,7 +241,7 @@ async function activate(context) {
   if (!bossKey.hidden) void warnLegacy(context).catch((error) => controller.log('旧版检测：' + error.message));
   return {
     getWatchlist: () => [...stocks.config.symbols],
-    getSelectedSymbol: () => stocks.config.selected,
+    getSelectedSymbol: () => stocks.displayedStatusSymbol(),
     getMarketTemperature: () => (controller.temperatureResult ? { ...controller.temperatureResult } : undefined),
     getMarketTemperatureHistory: () => controller.temperatureHistory.data(),
     getStockSearchState: () =>

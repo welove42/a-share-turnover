@@ -86,6 +86,15 @@ interface PageElements {
     row.pending = value;
     for (const c of row.controls) c.disabled = value || c.dataset.locked === 'true';
   }
+  function renderOptions(row) {
+    row.input.replaceChildren(
+      ...row.field.options.map((o) => {
+        const option = node('option', o.label);
+        option.value = o.value;
+        return option;
+      })
+    );
+  }
   function sameEndpoint(a, b) {
     const normalize = (value) =>
       String(value || '')
@@ -650,16 +659,8 @@ interface PageElements {
         for (const f of group.fields) {
           const row = rows.get(f.key);
           values[f.key] = f.value;
-          if (f.type === 'select' && !row.pending) {
-            row.input.replaceChildren(
-              ...f.options.map((o) => {
-                const option = node('option', o.label);
-                option.value = o.value;
-                return option;
-              })
-            );
-          }
           row.field = f;
+          if (f.type === 'select' && !row.pending) renderOptions(row);
           row.element.title = f.workspace ? '此项在当前工作区有单独设置，修改将应用于当前工作区。' : '';
           apply(row, f.value);
         }
@@ -677,6 +678,10 @@ interface PageElements {
         const row = rows.get(m.key);
         busy(row, false);
         row.error.textContent = m.ok ? '' : m.error;
+        if (!m.ok && row.field.type === 'select') {
+          renderOptions(row);
+          apply(row, row.field.value);
+        }
         if (!m.ok && row.field.stockGroups) {
           row.signature = '';
           renderList(row);

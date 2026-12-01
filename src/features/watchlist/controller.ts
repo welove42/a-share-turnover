@@ -74,6 +74,9 @@ class WatchlistController {
     enabled: boolean;
     symbols: any[];
     selected: string;
+    statusBarRotation: 'off' | 'all' | 'group';
+    statusBarRotationGroup: string;
+    statusBarRotationIntervalSeconds: number;
     error: string;
     groups: {
       id: any;
@@ -99,6 +102,7 @@ class WatchlistController {
   declare activePicker: vscode.QuickPick<StockPick> | null | undefined;
   declare hidden: any;
   private auctionOnly = false;
+  private rotation = { key: '', interval: 0, symbol: '', nextAt: 0, lastAt: 0, manual: false };
   readonly activity: StockActivity;
   readonly insights: StockListInsights;
 
@@ -199,6 +203,8 @@ class WatchlistController {
         this.generation++;
         this.abort?.abort();
       }
+      if (previous.selected !== this.config.selected) this.showRotationSelection(this.config.selected);
+      if (!previous.enabled && this.config.enabled) this.postponeRotation();
       this.publish(structural);
       if (reload && this.config.enabled && !this.paused) {
         void (this.inflight || Promise.resolve()).then(() => {
@@ -224,10 +230,19 @@ class WatchlistController {
     }
     // A removed watchlist item cannot remain secretly selected in the status bar.
     if (selected !== INDEX_SYMBOL && !symbols.includes(selected)) selected = INDEX_SYMBOL;
+    const rotation = this.settings.get('stocks.statusBarRotation', 'off');
+    const rotationGroup = this.settings.get('stocks.statusBarRotationGroup', UNGROUPED);
+    const rotationInterval = this.settings.get('stocks.statusBarRotationIntervalSeconds', 5);
     return {
       enabled: c.get('stocks.enabled', true),
       symbols,
       selected,
+      statusBarRotation: rotation === 'all' || rotation === 'group' ? rotation : 'off',
+      statusBarRotationGroup: typeof rotationGroup === 'string' ? rotationGroup.trim() : UNGROUPED,
+      statusBarRotationIntervalSeconds:
+        typeof rotationInterval === 'number' && Number.isFinite(rotationInterval)
+          ? Math.max(1, Math.min(300, Math.round(rotationInterval)))
+          : 5,
       error,
       groups: normalizeGroups(this.settings.get('stocks.groups', []), symbols),
       sortBy: this.settings.get('stocks.sortBy', 'manual'),
@@ -298,6 +313,7 @@ class WatchlistController {
     const boundary = key !== this.phaseKey;
     const openingAfterAuction = boundary && clock.phase === 'opening' && this.auctionOnly;
     this.phaseKey = key;
+    if (this.config.enabled) this.advanceRotation();
     this.publish(false);
     if (this.config.enabled) this.overseas.tick(!this.paused);
     if (
@@ -352,6 +368,92 @@ class WatchlistController {
     return new Map(
       [...this.quotes].map(([symbol, quote]) => [symbol, this.dailyReset(symbol) ? { ...quote, percent: 0 } : quote])
     );
+  }
+  private rotationScope(): { key: string; label: string; symbols: string[]; reason?: string } | null {
+    const mode = this.config.statusBarRotation;
+    if (mode === 'off') return null;
+    const quotes = this.displayQuotes();
+    const order = (symbols: string[]) => orderedSymbols(symbols, quotes, this.config.sortBy);
+    if (mode === 'all') {
+      const symbols = this.config.groups.length
+        ? this.grouping.buckets().flatMap((group) => order(group.symbols))
+        : order(this.config.symbols);
+      return {
+        key: 'all',
+        label: '全部 A 股自选',
+        symbols,
+        reason: symbols.length ? undefined : '暂无 A 股自选'
+      };
+    }
+    const id = this.config.statusBarRotationGroup;
+    const group = this.grouping.bucket(id);
+    if (!group)
+      return {
+        key: `group:${id}`,
+        label: '指定分组',
+        symbols: [],
+        reason: id ? '所选分组已删除或不存在' : '尚未选择分组'
+      };
+    const symbols = order(group.symbols);
+    return {
+      key: `group:${id}`,
+      label: group.name,
+      symbols,
+      reason: symbols.length ? undefined : `“${group.name}”中暂无 A 股自选`
+    };
+  }
+  private reconcileRotation() {
+    const scope = this.rotationScope();
+    if (!scope || !scope.symbols.length) {
+      this.rotation = { key: '', interval: 0, symbol: '', nextAt: 0, lastAt: 0, manual: false };
+      return scope;
+    }
+    const interval = this.config.statusBarRotationIntervalSeconds;
+    const now = this.now().getTime();
+    const manualStillValid =
+      this.rotation.manual &&
+      (this.rotation.symbol === INDEX_SYMBOL || this.config.symbols.includes(this.rotation.symbol));
+    if (this.rotation.key !== scope.key || (!scope.symbols.includes(this.rotation.symbol) && !manualStillValid)) {
+      this.rotation = {
+        key: scope.key,
+        interval,
+        symbol: scope.symbols[0],
+        nextAt: now + interval * 1000,
+        lastAt: now,
+        manual: false
+      };
+    } else if (this.rotation.interval !== interval || now < this.rotation.lastAt) {
+      this.rotation.interval = interval;
+      this.rotation.nextAt = now + interval * 1000;
+    }
+    this.rotation.lastAt = now;
+    return scope;
+  }
+  private advanceRotation() {
+    const scope = this.reconcileRotation();
+    if (!scope?.symbols.length || this.now().getTime() < this.rotation.nextAt) return;
+    const current = scope.symbols.indexOf(this.rotation.symbol);
+    this.rotation.symbol = scope.symbols[(current + 1) % scope.symbols.length];
+    this.rotation.manual = false;
+    this.rotation.nextAt = this.now().getTime() + this.config.statusBarRotationIntervalSeconds * 1000;
+  }
+  private postponeRotation() {
+    const scope = this.reconcileRotation();
+    if (scope?.symbols.length)
+      this.rotation.nextAt = this.now().getTime() + this.config.statusBarRotationIntervalSeconds * 1000;
+  }
+  private showRotationSelection(symbol: string) {
+    const scope = this.reconcileRotation();
+    if (!scope?.symbols.length) return false;
+    this.rotation.symbol = symbol;
+    this.rotation.manual = true;
+    this.rotation.nextAt = this.now().getTime() + this.config.statusBarRotationIntervalSeconds * 1000;
+    return true;
+  }
+  /** 轮播只改变内存中的显示项；配置中的固定选择保持不变。 */
+  displayedStatusSymbol() {
+    const scope = this.reconcileRotation();
+    return scope?.symbols.length ? this.rotation.symbol : this.config.selected;
   }
   getChildren(element) {
     if (this.hidden) return element ? [] : DEBUG_ITEMS;
@@ -516,7 +618,7 @@ class WatchlistController {
       }
       return;
     }
-    const symbol = this.config.selected,
+    const symbol = this.displayedStatusSymbol(),
       q = this.quotes.get(symbol);
     const reset = this.dailyReset(symbol),
       stale = reset || this.stale(symbol);
@@ -526,6 +628,13 @@ class WatchlistController {
         ? `[${q.name}] ${q.priceText} ${q.percent > 0 ? '$(triangle-up)' : q.percent < 0 ? '$(triangle-down)' : '$(dash)'} (${percentText(q.percent)})${this.paused ? ' · 暂停' : stale ? ' · 未更新' : ''}`
         : `[${symbol === INDEX_SYMBOL ? '上证指数' : symbol}] ${this.errors.has(symbol) ? '获取失败' : '待获取'}`;
     const tooltip = this.tooltip(symbol);
+    const scope = this.rotationScope();
+    if (scope)
+      tooltip.appendText(
+        scope.reason
+          ? `\n底部轮播暂未生效：${scope.reason}，显示固定选择。`
+          : `\n底部轮播：${scope.label}，每 ${this.config.statusBarRotationIntervalSeconds} 秒切换。`
+      );
     tooltip.appendText('\n点击切换上证指数 / 自选股。');
     const color = !stale && !this.paused ? stockStatusColor(q?.percent, this.config.colors) : undefined;
     if (text !== this.statusRendered.text) this.status.text = text;
@@ -639,10 +748,18 @@ class WatchlistController {
       entries.push(['stocks.groups', normalizeGroups(this.config.groups, value)]);
     return this.writeSettings(
       entries,
-      !['stocks.groups', 'stocks.trendDisplay', 'stocks.volumeComparison'].includes(key) && !COLOR_KEYS.has(key)
+      ![
+        'stocks.groups',
+        'stocks.trendDisplay',
+        'stocks.volumeComparison',
+        'stocks.statusBarRotation',
+        'stocks.statusBarRotationGroup',
+        'stocks.statusBarRotationIntervalSeconds'
+      ].includes(key) && !COLOR_KEYS.has(key)
     );
   }
   async writeSettings(entries, reload = true) {
+    const previous = this.config;
     this.writingSettings = (this.writingSettings || 0) + 1;
     try {
       for (const [key, value] of entries) await this.settings.set(key, value);
@@ -655,6 +772,8 @@ class WatchlistController {
         }
         this.config = this.readConfig();
         this.syncOverseas();
+        if (previous.selected !== this.config.selected) this.showRotationSelection(this.config.selected);
+        if (!previous.enabled && this.config.enabled) this.postponeRotation();
         this.publish(true);
         if (reload && this.config.enabled && !this.paused)
           void (this.inflight || Promise.resolve()).then(() => {
@@ -946,13 +1065,14 @@ class WatchlistController {
   async selectStatus(element) {
     let symbol = typeof element === 'string' ? normalizeSymbol(element) : element?.symbol;
     if (!symbol) {
+      const displayed = this.displayedStatusSymbol();
       const entries = [...new Set([INDEX_SYMBOL, ...this.config.symbols])].map((s) => {
         const q = this.quotes.get(s);
         return {
           label: q?.name || (s === INDEX_SYMBOL ? '上证指数' : s),
           description: this.dailyReset(s)
-            ? `${s}  ${this.resetPrice(s)}  ${percentText(0)} · 待今日行情${s === this.config.selected ? '  当前显示' : ''}`
-            : `${s}  ${q?.priceText || '—'}  ${percentText(q?.percent ?? null)}${s === this.config.selected ? '  当前显示' : ''}`,
+            ? `${s}  ${this.resetPrice(s)}  ${percentText(0)} · 待今日行情${s === displayed ? '  当前显示' : ''}`
+            : `${s}  ${q?.priceText || '—'}  ${percentText(q?.percent ?? null)}${s === displayed ? '  当前显示' : ''}`,
           symbol: s
         };
       });
@@ -963,6 +1083,7 @@ class WatchlistController {
     if (symbol !== INDEX_SYMBOL && !this.config.symbols.includes(symbol))
       return privateUI.showErrorMessage('请先将该代码加入自选股');
     await this.updateSetting('stocks.statusBarSymbol', symbol);
+    if (this.config.selected === symbol && this.showRotationSelection(symbol)) this.publish(false);
   }
   async sort() {
     const chosen = await privateUI.showQuickPick(
@@ -999,6 +1120,7 @@ class WatchlistController {
       this.activePicker?.hide();
       this.overseas.picker?.hide();
     }
+    if (!hidden) this.postponeRotation();
     this.publish(true);
     if (!hidden && !this.paused && this.config.enabled) {
       const pending = [this.inflight, ...Object.values(this.overseas.inflight)].filter(Boolean);
