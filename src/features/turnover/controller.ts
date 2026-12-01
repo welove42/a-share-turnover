@@ -4,11 +4,13 @@ import { MarketProvider } from './provider';
 import { POLL_MS, session, turnoverSession, statusBarRefreshAllowed, isSnapshot, PHASE_LABELS } from './market';
 import { view } from './view';
 import { marketRisk } from './risk';
-import { marketTemperature, temperatureView } from '../temperature/service';
+import { cachedTemperature, marketTemperature, temperatureView } from '../temperature/service';
 import { TemperatureHistory } from '../temperature/history';
 import { TemperatureChartController } from '../temperature/chart';
 import { TurnoverAlerts } from './alerts';
 import { marketBreadth, type TemperatureDisplayMode } from '../temperature/breadth';
+
+const LAST_TEMPERATURE_SNAPSHOT = 'temperatureLastValidSnapshot';
 
 /** 管理成交额轮询、缓存与状态栏；入口只负责创建和销毁实例。 */
 class TurnoverController {
@@ -27,6 +29,8 @@ class TurnoverController {
     busy: boolean;
   };
   declare snapshot: any;
+  declare temperatureSnapshot: any;
+  declare temperatureSnapshotWrite: Promise<void>;
   declare output: vscode.OutputChannel;
   declare turnoverAlerts: TurnoverAlerts;
   declare item: vscode.StatusBarItem;
@@ -112,6 +116,9 @@ class TurnoverController {
     this.state = { paused: Boolean(context.globalState.get('paused', false)), cached: false, error: '', busy: false };
     const cached = context.globalState.get('snapshot');
     this.snapshot = isSnapshot(cached) ? cached : null;
+    const temperatureSnapshot = context.globalState.get(LAST_TEMPERATURE_SNAPSHOT);
+    this.temperatureSnapshot = isSnapshot(temperatureSnapshot) ? temperatureSnapshot : null;
+    this.temperatureSnapshotWrite = Promise.resolve();
     this.state.cached = Boolean(this.snapshot);
     this.output = vscode.window.createOutputChannel('A股成交额');
     this.turnoverAlerts = new TurnoverAlerts(
@@ -277,6 +284,7 @@ class TurnoverController {
       if (this.config.temperature.enabled) {
         const result = marketTemperature(snapshot, this.state, clock, this.now());
         this.temperatureHistory.record(result, snapshot.fetchedAt);
+        if (result.score !== null) this.rememberTemperatureSnapshot(snapshot);
         await this.temperatureHistory.flush();
       }
       await this.context.globalState
@@ -358,11 +366,22 @@ class TurnoverController {
       return;
     }
     this.temperatureResult = marketTemperature(this.snapshot, this.state, clock, now);
-    const result = temperatureView(this.temperatureResult, {
+    // Keep temperatureResult live-only: AI and alerts must not mistake restored data for a fresh reading.
+    const display =
+      this.config.temperature.statusBarMode === 'temperature'
+        ? this.temperatureDisplay(this.temperatureResult, now)
+        : this.temperatureResult;
+    const result = temperatureView(display, {
         ...this.config.temperature,
         breadth: marketBreadth(this.snapshot, this.state, clock, now)
       }),
       previous = this.temperatureRendered;
+    if (display.cached && this.temperatureResult.reason) {
+      const message = `当前温度未更新：${this.temperatureResult.reason}`;
+      result.markdown += `\n\n${message}`;
+      result.detail += `\n\n${message}`;
+      result.accessibility += ` ${message}`;
+    }
     if (!previous || previous.text !== result.text) this.temperatureItem.text = result.text;
     if (!previous || previous.markdown !== result.markdown) {
       const tooltip = new vscode.MarkdownString(result.markdown);
@@ -381,16 +400,60 @@ class TurnoverController {
     }
   }
 
+  /** Restore a same-day reading for display without changing the real-time result. */
+  temperatureDisplay(result, now) {
+    if (result.score !== null || this.state.paused) return result;
+    return (
+      cachedTemperature(
+        this.snapshot,
+        this.temperatureHistory.data(),
+        now,
+        this.config.additionalClosedDates,
+        this.temperatureSnapshot
+      ) || result
+    );
+  }
+
+  /** Preserve the latest valid sample independently from the turnover snapshot and minute chart. */
+  rememberTemperatureSnapshot(snapshot) {
+    const previousTime = Date.parse(this.temperatureSnapshot?.fetchedAt);
+    if (
+      this.temperatureSnapshot?.date === snapshot.date &&
+      Number.isFinite(previousTime) &&
+      previousTime > Date.parse(snapshot.fetchedAt)
+    ) {
+      // Validate a saved candidate at its sampling time, so slight quote-clock
+      // skew and a backwards local clock cannot overwrite a newer valid sample.
+      const captured = new Date(previousTime);
+      const previous = marketTemperature(
+        this.temperatureSnapshot,
+        { paused: false, cached: false, error: '' },
+        session(captured, this.config.additionalClosedDates),
+        captured
+      );
+      if (previous.score !== null) return;
+    }
+    this.temperatureSnapshot = snapshot;
+    // Do not delay quotes if storage is slow or fails; serialize writes to preserve sampling order.
+    this.temperatureSnapshotWrite = this.temperatureSnapshotWrite
+      .then(() => this.context.globalState.update(LAST_TEMPERATURE_SNAPSHOT, snapshot))
+      .catch((error) => this.log(`温度缓存保存失败：${error?.message || String(error)}`));
+  }
+
   temperatureChartData() {
     const now = this.now(),
       clock = session(now, this.config.additionalClosedDates);
-    const result =
+    const live =
       !this.config.enabled || !this.config.temperature.enabled
         ? { score: null, label: '已停用', reason: '温度或成交额模块已停用，当前曲线保留已采集记录。' }
         : marketTemperature(this.snapshot, this.state, clock, now);
+    const result = this.config.enabled && this.config.temperature.enabled ? this.temperatureDisplay(live, now) : live;
+    const reason = result.cached
+      ? `缓存：${result.date} ${result.cacheTime}（北京时间）。${result.reason || live.reason || ''}`
+      : result.reason;
     return {
       ...this.temperatureHistory.data(),
-      current: { score: result.score, label: result.label, reason: result.reason },
+      current: { score: result.score, label: result.label, reason },
       breadth: marketBreadth(this.snapshot, this.state, clock, now),
       statusBarMode: this.config.temperature.statusBarMode,
       phase: PHASE_LABELS[clock.phase]
@@ -406,13 +469,15 @@ class TurnoverController {
   showTemperatureDetails() {
     const now = this.now(),
       clock = session(now, this.config.additionalClosedDates);
-    const result = marketTemperature(this.snapshot, this.state, clock, now);
+    const live = marketTemperature(this.snapshot, this.state, clock, now);
+    const result = this.temperatureDisplay(live, now);
+    const details = temperatureView(result, {
+      ...this.config.temperature,
+      breadth: marketBreadth(this.snapshot, this.state, clock, now)
+    }).detail;
     this.temperatureOutput.clear();
     this.temperatureOutput.appendLine(
-      temperatureView(result, {
-        ...this.config.temperature,
-        breadth: marketBreadth(this.snapshot, this.state, clock, now)
-      }).detail
+      result.cached && live.reason ? `${details}\n\n当前温度未更新：${live.reason}` : details
     );
     this.temperatureOutput.show();
   }

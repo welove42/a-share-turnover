@@ -187,6 +187,85 @@ test('报价20秒内复用，过期刷新；失败回退保留原数据时间，
   assert.equal(failed.timestamp, three.timestamp);
 });
 
+function marketFixture() {
+  const f = fixture(),
+    load = f.source.environment.load;
+  let failed = false,
+    requests = 0;
+  f.source.environment.load = async (...args) => {
+    if (args[3].includes('market')) {
+      requests++;
+      if (failed) throw new Error('offline');
+    }
+    const result = await load(...args);
+    return args[3].includes('market')
+      ? {
+          ...result,
+          market: {
+            ...result.market,
+            cached: false,
+            fetchFailed: false,
+            markets: [{ symbol: 'sh000002', timestamp: '20261110100000' }],
+            temperature: { score: 66, label: '偏热' }
+          }
+        }
+      : result;
+  };
+  return { ...f, requests: () => requests, failMarket: () => (failed = true) };
+}
+
+test('追问复用大盘时模型快照保留行情原时间和温度，并标记内部行情为缓存', async () => {
+  const f = marketFixture(),
+    target = 'sz000001',
+    first = await f.data.execute('get_market', {}, target, f.signal);
+  assert.equal(first.market.cached, false);
+  assert.equal(first.market.fetchFailed, false);
+  f.advance(10000);
+  const previous = { target, capturedAt: first.fetchedAt, timeZone: 'Asia/Shanghai', notes: [], timeframes: {} };
+  const next = await f.data.prepare(target, previous, '现在行情如何？', f.signal);
+  const sent = JSON.parse(snapshotText(next));
+  assert.equal(f.requests(), 1, '追问复用既有大盘数据');
+  assert.equal(sent.market.cached, true);
+  assert.equal(sent.market.fetchFailed, false);
+  assert.equal(sent.market.fetchedAt, first.market.fetchedAt);
+  assert.equal(sent.market.markets[0].timestamp, first.market.markets[0].timestamp);
+  assert.deepEqual(sent.market.temperature, first.market.temperature);
+  assert.equal(first.market.cached, false, '复用时不能修改已保存的原对象');
+
+  const reused = await f.data.execute('get_market', {}, target, f.signal);
+  const updated = applyEvidence(previous, target, [{ tool: 'get_market', args: {}, data: reused }]);
+  assert.equal(updated.market.cached, true, '自动补查合并后也保留内部缓存标记');
+  assert.equal(updated.market.fetchedAt, first.market.fetchedAt);
+  assert.deepEqual(updated.market.temperature, first.market.temperature);
+});
+
+test('大盘请求失败回退时内部行情标记失败，保留原始报价时间和温度', async () => {
+  const f = marketFixture(),
+    target = 'sz000001',
+    first = await f.data.execute('get_market', {}, target, f.signal);
+  f.advance(25000);
+  f.failMarket();
+  const fallback = await f.data.execute('get_market', {}, target, f.signal);
+  assert.equal(f.requests(), 2);
+  assert.equal(fallback.cached, true);
+  assert.equal(fallback.fetchFailed, true);
+  assert.equal(fallback.market.cached, true);
+  assert.equal(fallback.market.fetchFailed, true);
+  assert.equal(fallback.market.fetchedAt, first.market.fetchedAt);
+  assert.equal(fallback.market.markets[0].timestamp, first.market.markets[0].timestamp);
+  assert.deepEqual(fallback.market.temperature, first.market.temperature);
+  assert.equal(first.market.cached, false);
+  assert.equal(first.market.fetchFailed, false);
+
+  const previous = { target, capturedAt: first.fetchedAt, timeZone: 'Asia/Shanghai', notes: [], timeframes: {} };
+  const updated = applyEvidence(previous, target, [{ tool: 'get_market', args: {}, data: fallback }]);
+  const sent = JSON.parse(snapshotText(updated));
+  assert.equal(sent.market.cached, true);
+  assert.equal(sent.market.fetchFailed, true);
+  assert.equal(sent.market.fetchedAt, first.market.fetchedAt);
+  assert.deepEqual(sent.market.temperature, first.market.temperature);
+});
+
 test('工具参数白名单、数量限制和取消阻止额外网络请求', async () => {
   const f = fixture();
   for (const [name, args] of [

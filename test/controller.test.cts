@@ -27,6 +27,21 @@ function openingSnapshot(at = '2026-10-26T09:25:00+08:00') {
   });
   return value;
 }
+function temperatureSnapshot(at) {
+  const value = snapshot();
+  const date = at.slice(0, 10);
+  const time = at.slice(11, 19);
+  value.date = date;
+  value.fetchedAt = new Date(at).toISOString();
+  value.comparisonTime = time.slice(0, 5);
+  value.sameTime.percent = 20;
+  value.markets.forEach((market, i) => {
+    market.timestamp = date.replaceAll('-', '') + time.replaceAll(':', '');
+    market.breadth = { advancing: 550, unchanged: 100, declining: 350 };
+    market.percent = i + 1;
+  });
+  return value;
+}
 let configurationListener;
 const configValues = {};
 const turnoverNotifications = [];
@@ -164,6 +179,360 @@ test('午休请求一次边界值后停止，13点恢复', async () => {
     await c.tick();
     assert.equal(calls, 2);
   } finally {
+    c.dispose();
+  }
+});
+
+test('午休重启展示当天缓存温度和时间，失败仍保留，新行情恢复实时且不影响AI', async () => {
+  let calls = 0,
+    fail = false;
+  const { controller: c, setNow } = setup(async () => {
+    calls++;
+    if (fail) throw new Error('断网');
+    const result = temperatureSnapshot(calls === 1 ? '2026-10-26T11:29:09+08:00' : '2026-10-26T13:00:00+08:00');
+    if (calls !== 1) result.sameTime.percent = 0;
+    return result;
+  });
+  let restored;
+  try {
+    setNow('2026-10-26T11:29:09+08:00');
+    await c.refresh();
+    assert.match(c.temperatureItem.text, /温度 65/);
+    assert.doesNotMatch(c.temperatureItem.text, /缓存/);
+    setNow('2026-10-26T12:15:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 1, '午休重启不能自动请求');
+    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.text + restored.temperatureItem.tooltip.value, /11:29:09/);
+    assert.equal(restored.temperatureResult.score, null, 'AI不能把缓存当成实时温度');
+    assert.equal(restored.temperatureChartData().current.score, 65);
+    assert.match(restored.temperatureChartData().current.reason, /缓存.*11:29:09/);
+    let details = '';
+    restored.temperatureOutput.clear = () => {};
+    restored.temperatureOutput.appendLine = (value) => {
+      details = value;
+    };
+    restored.showTemperatureDetails();
+    assert.match(details, /65\/100.*缓存：2026-10-26 11:29:09/);
+    fail = true;
+    await restored.refresh(true);
+    assert.equal(calls, 2);
+    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.tooltip.value, /11:29:09/);
+    assert.equal(restored.temperatureResult.score, null);
+    await restored.togglePause();
+    assert.equal(restored.temperatureItem.text, '温度 · 已暂停');
+    assert.equal(restored.temperatureChartData().current.score, null);
+    await restored.togglePause();
+    assert.equal(calls, 2, '午休恢复自动刷新不能发起请求');
+    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    fail = false;
+    setNow('2026-10-26T13:00:00+08:00');
+    await restored.tick();
+    assert.equal(calls, 3);
+    assert.match(restored.temperatureItem.text, /温度 62/);
+    assert.doesNotMatch(restored.temperatureItem.text, /缓存/);
+    assert.equal(restored.temperatureResult.score, 62);
+    assert.equal(restored.temperatureChartData().current.score, 62);
+    assert.doesNotMatch(restored.temperatureChartData().current.reason, /缓存/);
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('盘后可从仅存的温度曲线恢复缓存，跨日与未来记录不冒充当天温度', async () => {
+  let calls = 0;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    return temperatureSnapshot('2026-10-26T11:29:09+08:00');
+  });
+  let restored;
+  try {
+    setNow('2026-10-26T11:29:09+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    store.delete('snapshot');
+    store.delete('temperatureLastValidSnapshot');
+    setNow('2026-10-26T15:20:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 1, '盘后重启不能自动请求');
+    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.text + restored.temperatureItem.tooltip.value, /11:29:09/);
+    assert.equal(restored.temperatureResult.score, null);
+    assert.doesNotMatch(restored.temperatureItem.tooltip.value, /涨跌家数 \| 60% \|/);
+    restored.dispose();
+    setNow('2026-10-26T10:00:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.render();
+    assert.doesNotMatch(restored.temperatureItem.text, /温度 65/);
+    restored.dispose();
+    setNow('2026-10-27T08:30:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 1, '次日盘前不能自动请求');
+    assert.doesNotMatch(restored.temperatureItem.text, /温度 65/);
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('同一分钟内最新有效温度独立保存，后续无效行情和重启不会回退到旧的曲线采样', async () => {
+  let calls = 0;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    const times = ['10:30:00', '10:30:40', '10:30:50'];
+    const value = temperatureSnapshot(`2026-10-26T${times[calls - 1]}+08:00`);
+    if (calls === 2) value.sameTime.percent = 0;
+    if (calls === 3) value.markets[0].breadth = null;
+    return value;
+  });
+  let restored;
+  try {
+    for (const time of ['10:30:00', '10:30:40', '10:30:50']) {
+      setNow(`2026-10-26T${time}+08:00`);
+      await c.refresh();
+    }
+    await c.temperatureSnapshotWrite;
+    assert.equal(store.get('temperatureHistory').points.length, 1);
+    assert.equal(store.get('temperatureHistory').points[0].score, 65);
+    assert.equal(store.get('temperatureHistory').points[0].time, '10:30:00');
+    assert.equal(store.get('snapshot').markets[0].breadth, null);
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
+    assert.match(c.temperatureItem.text, /温度 62.*缓存 10:30:40/);
+
+    c.dispose();
+    setNow('2026-10-26T12:00:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 3, '午休重启不能自动请求');
+    assert.equal(restored.temperatureItem.text, '温度 62 偏热 · 缓存 10:30:40');
+    assert.match(restored.temperatureItem.tooltip.value, /成交额较昨日同刻.*0\.00%/);
+    assert.equal(restored.temperatureResult.score, null);
+    assert.equal(restored.temperatureChartData().current.score, 62);
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('11:30边界的有效温度可在无效行情覆盖原快照后跨重启恢复', async () => {
+  let calls = 0;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    const times = ['11:29:09', '11:30:00', '11:30:30'];
+    const value = temperatureSnapshot(`2026-10-26T${times[calls - 1]}+08:00`);
+    if (calls === 2) value.sameTime.percent = 0;
+    if (calls === 3) value.markets[0].breadth = null;
+    return value;
+  });
+  let restored;
+  try {
+    setNow('2026-10-26T11:29:09+08:00');
+    await c.refresh();
+    setNow('2026-10-26T11:30:00+08:00');
+    await c.tick();
+    setNow('2026-10-26T11:30:30+08:00');
+    await c.refresh(true);
+    await c.temperatureSnapshotWrite;
+    assert.equal(calls, 3);
+    assert.equal(store.get('temperatureHistory').points.at(-1).time, '11:29:09');
+    assert.equal(store.get('snapshot').markets[0].breadth, null);
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T03:30:00.000Z');
+
+    c.dispose();
+    setNow('2026-10-26T12:15:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 3, '午休重启不能自动请求');
+    assert.equal(restored.temperatureItem.text, '温度 62 偏热 · 缓存 11:30:00');
+    assert.equal(restored.temperatureResult.score, null);
+    assert.equal(restored.temperatureChartData().current.score, 62);
+    await restored.tick();
+    assert.equal(calls, 3, '午休定时检查不能自动请求');
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('系统时钟回拨不会用更早的有效温度覆盖较新的采样', async () => {
+  let calls = 0;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    const times = ['10:30:40', '10:30:30', '10:30:50'];
+    const value = temperatureSnapshot(`2026-10-26T${times[calls - 1]}+08:00`);
+    if (calls === 1) value.sameTime.percent = 0;
+    if (calls === 3) value.markets[0].breadth = null;
+    return value;
+  });
+  try {
+    for (const time of ['10:30:40', '10:30:30', '10:30:50']) {
+      setNow(`2026-10-26T${time}+08:00`);
+      await c.refresh();
+    }
+    await c.temperatureSnapshotWrite;
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
+    assert.equal(c.temperatureItem.text, '温度 62 偏热 · 缓存 10:30:40');
+    assert.equal(c.temperatureResult.score, null);
+  } finally {
+    c.dispose();
+  }
+});
+
+test('系统日期从明天校正回今天时，未来快照不能阻止保存并恢复今天的有效温度', async () => {
+  let calls = 0;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    const times = ['2026-10-27T10:30:40+08:00', '2026-10-26T10:30:40+08:00', '2026-10-26T10:30:50+08:00'];
+    const value = temperatureSnapshot(times[calls - 1]);
+    if (calls === 2) value.sameTime.percent = 0;
+    if (calls === 3) value.markets[0].breadth = null;
+    return value;
+  });
+  let restored;
+  try {
+    setNow('2026-10-27T10:30:40+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    assert.equal(store.get('temperatureLastValidSnapshot').date, '2026-10-27');
+    setNow('2026-10-26T10:30:40+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    assert.equal(store.get('temperatureLastValidSnapshot').date, '2026-10-26');
+    assert.equal(c.temperatureResult.score, 62);
+    setNow('2026-10-26T10:30:50+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    assert.equal(store.get('snapshot').markets[0].breadth, null);
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
+    c.dispose();
+
+    setNow('2026-10-26T12:00:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 3, '午休重启不能自动请求');
+    assert.equal(restored.temperatureItem.text, '温度 62 偏热 · 缓存 10:30:40');
+    assert.equal(restored.temperatureResult.score, null);
+    assert.equal(restored.temperatureChartData().current.score, 62);
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('报价时钟领先一秒仍保存有效实时温度，之后按原采集时间恢复', async () => {
+  let calls = 0;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    const times = ['10:30:40', '10:30:39', '10:30:50'];
+    const value = temperatureSnapshot(`2026-10-26T${times[calls - 1]}+08:00`);
+    if (calls === 1) value.markets.forEach((market) => (market.timestamp = '20261026103041'));
+    if (calls === 2) value.sameTime.percent = 0;
+    if (calls === 3) value.markets[0].breadth = null;
+    return value;
+  });
+  let restored;
+  try {
+    setNow('2026-10-26T10:30:40+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    assert.equal(c.temperatureResult.score, 65);
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
+    setNow('2026-10-26T10:30:39+08:00');
+    await c.refresh();
+    setNow('2026-10-26T10:30:50+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
+    c.dispose();
+    setNow('2026-10-26T12:00:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(calls, 3);
+    assert.equal(restored.temperatureItem.text, '温度 65 偏热 · 缓存 10:30:40');
+    assert.match(restored.temperatureItem.tooltip.value, /沪深报价：10:30:41 \/ 10:30:41/);
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('温度缓存写入失败或缓慢不阻塞行情，完成后按采样顺序保存最新值', async () => {
+  let calls = 0,
+    writes = 0,
+    release;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    return temperatureSnapshot(`2026-10-26T10:30:${String(calls * 10).padStart(2, '0')}+08:00`);
+  });
+  const update = c.context.globalState.update;
+  const messages = [];
+  c.output.appendLine = (message) => messages.push(message);
+  c.context.globalState.update = async (key, value) => {
+    if (key === 'temperatureLastValidSnapshot') {
+      writes++;
+      if (writes === 1) throw new Error('存储不可用');
+      if (writes === 2)
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+    }
+    return update(key, value);
+  };
+  try {
+    setNow('2026-10-26T10:30:10+08:00');
+    await c.refresh();
+    await c.temperatureSnapshotWrite;
+    assert.match(messages.join('\n'), /温度缓存保存失败：存储不可用/);
+    assert.equal(c.temperatureResult.score, 65);
+    assert.equal(store.get('snapshot').fetchedAt, '2026-10-26T02:30:10.000Z');
+
+    setNow('2026-10-26T10:30:20+08:00');
+    await c.refresh();
+    assert.equal(typeof release, 'function');
+    assert.equal(c.temperatureResult.score, 65);
+    setNow('2026-10-26T10:30:30+08:00');
+    await c.refresh();
+    assert.equal(calls, 3, '缓存写入尚未完成时行情仍能更新');
+    assert.equal(store.get('snapshot').fetchedAt, '2026-10-26T02:30:30.000Z');
+    release();
+    await c.temperatureSnapshotWrite;
+    assert.equal(writes, 3);
+    assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:30.000Z');
+  } finally {
+    release?.();
     c.dispose();
   }
 });

@@ -1,6 +1,15 @@
-import { normalizeDate, timeToMinute, tradingMinute, PHASE_LABELS } from '../turnover/market';
+import {
+  normalizeDate,
+  timeToMinute,
+  tradingMinute,
+  PHASE_LABELS,
+  isSnapshot,
+  session,
+  shanghaiClock
+} from '../turnover/market';
 import { label as temperatureLabel } from '../../shared/temperature-model';
 import type { BreadthData, TemperatureDisplayMode } from './breadth';
+import { validPoint } from './history';
 
 const clamp = (value) => Math.max(0, Math.min(100, value));
 const missing = (label, reason) => ({ score: null, label, reason });
@@ -99,11 +108,102 @@ function marketTemperature(snapshot, state, clock, now) {
   };
 }
 
+/**
+ * 仅恢复当天可核实的最后一次计算结果；这始终是用于展示的缓存，不能替代实时行情。
+ * 完整快照按其原始采集时间重新计算；历史点只有总分，不补造分项。
+ */
+function cachedTemperature(
+  snapshot,
+  history: { date?: string; points?: unknown[] } | null | undefined,
+  now: Date,
+  closedDates: string[] = [],
+  lastValidSnapshot?
+) {
+  const nowTime = now.getTime();
+  if (!Number.isFinite(nowTime)) return null;
+  const today = shanghaiClock(now).date;
+  let latest: any = null;
+  let latestTime = -Infinity;
+
+  // Older installs have only the general snapshot. Newer installs may also
+  // retain the last snapshot that produced a valid temperature.
+  for (const candidate of [snapshot, lastValidSnapshot]) {
+    if (!isSnapshot(candidate) || candidate.date !== today) continue;
+    const sampled = Date.parse(candidate.fetchedAt);
+    const quoteTime = (value: string) =>
+      Date.parse(
+        `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(8, 10)}:${value.slice(10, 12)}:${value.slice(12, 14)}+08:00`
+      );
+    const validAdditional =
+      !candidate.additionalBreadth ||
+      ['advancing', 'unchanged', 'declining'].every((key) => candidate.additionalBreadth![key] <= 100000);
+    if (
+      Number.isFinite(sampled) &&
+      sampled <= nowTime &&
+      sampled > latestTime &&
+      shanghaiClock(new Date(sampled)).date === today &&
+      candidate.markets.every(
+        (market) => Number.isFinite(quoteTime(market.timestamp)) && quoteTime(market.timestamp) <= nowTime
+      ) &&
+      validAdditional
+    ) {
+      const captured = new Date(sampled);
+      const result = marketTemperature(
+        candidate,
+        { paused: false, cached: false, error: '' },
+        session(captured, closedDates),
+        captured
+      );
+      if (result.score !== null) {
+        latestTime = sampled;
+        latest = {
+          ...result,
+          cached: true,
+          cacheTime: shanghaiClock(captured).time,
+          sampledAt: candidate.fetchedAt,
+          cacheSource: 'snapshot'
+        };
+      }
+    }
+  }
+
+  if (history?.date === today && Array.isArray(history.points)) {
+    for (const point of history.points) {
+      if (!validPoint(point, today)) continue;
+      const sampled = Date.parse((point as any).sampledAt);
+      if (!Number.isFinite(sampled) || sampled > nowTime || sampled <= latestTime) continue;
+      const captured = new Date(sampled);
+      const clock = session(captured, closedDates);
+      if (
+        !['trading', 'settling'].includes(clock.phase) ||
+        PHASE_LABELS[clock.phase] !== (point as any).phase ||
+        tradingMinute(clock.minute) < 5
+      )
+        continue;
+      latestTime = sampled;
+      latest = {
+        score: (point as any).score,
+        label: temperatureLabel((point as any).score),
+        date: today,
+        phase: (point as any).phase,
+        reason: '历史记录只保存了温度总分，分项明细暂不可用。',
+        cached: true,
+        cacheTime: (point as any).time,
+        sampledAt: (point as any).sampledAt,
+        cacheSource: 'history'
+      };
+    }
+  }
+  return latest;
+}
+
 function temperatureView(
   result,
   options: { colorize?: boolean; statusBarMode?: TemperatureDisplayMode; breadth?: BreadthData } = {}
 ) {
-  const scored = result.score !== null;
+  const scored = result.score !== null,
+    cached = scored && result.cached === true,
+    detailed = scored && !!result.components && !!result.counts && Array.isArray(result.markets);
   const breadthMode = options.statusBarMode === 'breadth',
     breadth = options.breadth,
     counts = breadth?.counts;
@@ -112,12 +212,14 @@ function temperatureView(
       ? `涨${counts.advancing} 跌${counts.declining}${breadth.status === 'cached' ? ' · 缓存' : breadth.status === 'paused' ? ' · 暂停' : ''}`
       : '涨跌家数 · 待更新'
     : scored
-      ? `温度 ${result.score} ${result.label}`
+      ? `温度 ${result.score} ${result.label}${cached ? ` · 缓存 ${result.cacheTime}` : ''}`
       : `温度 · ${result.label}`;
   const lines = [
     '**沪深A股市场温度（自定义）**',
     '',
-    scored ? `**${result.score}/100 · ${result.label}**` : result.reason,
+    scored
+      ? `**${result.score}/100 · ${result.label}**${cached ? `（缓存：${result.date} ${result.cacheTime}，北京）` : ''}`
+      : result.reason,
     ''
   ];
   if (counts && !scored)
@@ -126,7 +228,7 @@ function temperatureView(
       `${breadth.label}；行情时间：${breadth.date} ${breadth.time}（北京）。`,
       ''
     );
-  if (scored) {
+  if (detailed) {
     lines.push(
       `行情日期：${result.date}；${result.phase}。沪深报价：${result.markets.map((m) => m.timestamp.slice(8).replace(/(..)(..)(..)/, '$1:$2:$3')).join(' / ')}（北京）。`,
       '',
@@ -143,6 +245,8 @@ function temperatureView(
       `| 成交活跃度 | 15% | ${result.components.turnover.toFixed(1)} |`,
       ''
     );
+  } else if (scored && cached) {
+    lines.push(result.reason || '历史记录只保存了温度总分，分项明细暂不可用。', '');
   }
   lines.push(
     '公式：涨跌家数分 = 100 ×（上涨家数 + 平盘家数÷2）÷总家数；走势分 = 50 + 两指数平均涨跌幅÷3 × 50；活跃分 = 50 + 同刻成交额变化百分数。各分项限制在0–100，加权后四舍五入。',
@@ -172,7 +276,7 @@ function temperatureView(
       ? counts
         ? `${breadth.label}上涨${counts.advancing}家，下跌${counts.declining}家，平盘${counts.unchanged}家。行情时间${breadth.date} ${breadth.time}。`
         : '沪深北A股涨跌家数待更新。'
-      : `沪深A股市场${text}。${scored ? `范围0至100，行情日期${result.date}。` : result.reason}`
+      : `沪深A股市场${text}。${scored ? `范围0至100，行情日期${result.date}。${cached ? `缓存时间${result.cacheTime}。` : ''}` : result.reason}`
   };
 }
-export { marketTemperature, temperatureView };
+export { marketTemperature, cachedTemperature, temperatureView };

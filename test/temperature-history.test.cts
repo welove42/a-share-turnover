@@ -180,7 +180,9 @@ test('只有成功且有效的刷新才采集；每秒时钟、失败及暂停�
     now = new Date('2026-10-28T10:30:40+08:00');
     await c.refresh();
     assert.equal(c.temperatureHistory.points.length, 1);
-    assert.equal(panel.webview.messages.at(-1).data.current.score, null);
+    assert.equal(panel.webview.messages.at(-1).data.current.score, 50);
+    assert.match(panel.webview.messages.at(-1).data.current.reason, /缓存：2026-10-28 10:30:30/);
+    assert.equal(c.temperatureResult.score, null);
     fail = false;
     now = new Date('2026-10-28T10:31:00+08:00');
     await c.refresh();

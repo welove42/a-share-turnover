@@ -362,7 +362,9 @@ test('温度状态栏不增加行情请求，重复刷新和每秒检查不重�
     assert.equal(c.temperatureItem.visible, true);
     c.state.error = '断网';
     c.render();
-    assert.equal(c.temperatureItem.text, '温度 · 待更新');
+    assert.equal(c.temperatureItem.text, '温度 65 偏热 · 缓存 10:30:30');
+    assert.match(c.temperatureItem.tooltip.value, /当前温度未更新/);
+    assert.equal(c.temperatureResult.score, null);
     c.state.error = '';
     await c.togglePause();
     assert.equal(c.temperatureItem.text, '温度 · 已暂停');

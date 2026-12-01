@@ -160,11 +160,24 @@ export class AgentData implements QueryData {
     return queries;
   }
 
-  private async cached(key: string, ttl: number, signal: AbortSignal, read: (signal: AbortSignal) => Promise<any>) {
+  private async cached(
+    name: string,
+    key: string,
+    ttl: number,
+    signal: AbortSignal,
+    read: (signal: AbortSignal) => Promise<any>
+  ) {
     if (signal.aborted) throw abortError();
     const time = this.now(),
       old = this.cache.get(key);
-    if (old && time >= old.at && time - old.at < ttl) return { ...old.value, cached: true };
+    if (old && time >= old.at && time - old.at < ttl)
+      return {
+        ...old.value,
+        ...(name === 'get_market' && old.value.market
+          ? { market: { ...old.value.market, cached: true } }
+          : {}),
+        cached: true
+      };
     const result = await attempt(read, signal, 20000);
     if (signal.aborted) throw abortError();
     if (result.ok) {
@@ -192,6 +205,9 @@ export class AgentData implements QueryData {
     if (old && time >= old.at && time - old.at < 7 * 86400000)
       return {
         ...old.value,
+        ...(name === 'get_market' && old.value.market
+          ? { market: { ...old.value.market, cached: true, fetchFailed: true } }
+          : {}),
         ...(old.value.globalMarkets
           ? {
               globalMarkets: {
@@ -300,7 +316,7 @@ export class AgentData implements QueryData {
       session.phase,
       dayOf(new Date(this.now()))
     ]);
-    return this.cached(key, ttl, signal, async (querySignal) => {
+    return this.cached(name, key, ttl, signal, async (querySignal) => {
       const now = new Date(this.now());
       if (name === 'get_commodity') {
         // 品种自身按20秒复用，不随A股休市延长；失败回退的原时间由数据源保留。
