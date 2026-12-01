@@ -9,3 +9,59 @@
 #discussion-close{border:1px solid var(--vscode-panel-border);border-radius:4px;padding:3px 8px;background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
 #detail .discussion-panel{margin-top:8px}#detail:has(.discussion-drawer[open]){max-height:65vh}#detail .discussion-feed{max-height:min(210px,24vh)}
 #discussion-lane:not([hidden]):not(:empty){margin-top:6px}
+
+nav [hidden], .attribution[hidden], .attribution [hidden] { display: none !important; }
+.attribution { max-width: 1180px; margin-top: 20px; }
+.attribution-tools, .attribution-tools label, .attribution-breakdown, .attribution-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+}
+.attribution-tools label { color: var(--vscode-descriptionForeground); }
+.attribution-tools select, #attribution-ai {
+  min-height: 32px; padding: 4px 10px; border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border));
+  border-radius: 4px; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); font: inherit;
+}
+#attribution-ai { margin-inline-start: auto; }
+.attribution-tools button:disabled { opacity: .55; cursor: default; }
+.attribution .tabs [aria-pressed=true] { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.attribution :is(button, select, summary):focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 1px; }
+#attribution-status { margin: 12px 0; color: var(--vscode-descriptionForeground); }
+#attribution-status.freshness-warning { color: var(--vscode-editorWarning-foreground, var(--vscode-foreground)); font-weight: 600; }
+.attribution p:empty { display: none; }
+.attribution-overview, .attribution-columns > section {
+  padding: 15px 18px; border: 1px solid var(--vscode-contrastBorder, var(--vscode-panel-border)); border-radius: 6px; min-width: 0;
+}
+.attribution-head, .attribution-breakdown { justify-content: space-between; }
+.attribution-head h2 { margin: 0; font-size: 18px; }
+.attribution-head p { margin: 5px 0 0; color: var(--vscode-descriptionForeground); font-size: 12px; }
+.attribution-move { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; font-variant-numeric: tabular-nums; }
+.attribution-move strong { font-size: 21px; }
+.attribution-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 12px; margin: 16px 0 8px; }
+.attribution-metrics dt, .attribution-stocks small, .attribution-group p { color: var(--vscode-descriptionForeground); font-size: 12px; }
+.attribution-metrics dd { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
+.attribution-overview .note { margin: 5px 0 0; }
+.attribution-breakdown { margin: 18px 0 6px; }
+.attribution-breakdown h3, .attribution-columns h4 { margin: 0; font-size: 15px; }
+.attribution-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.attribution-columns h4 { margin-bottom: 9px; }
+.attribution-group > summary {
+  display:grid; grid-template-columns:10px minmax(0,1fr) auto; align-items:center; gap:4px 8px;
+  padding:7px 0; cursor:pointer; list-style:none; font-variant-numeric:tabular-nums;
+}
+.attribution-group > summary::-webkit-details-marker { display:none; }
+.attribution-group > summary::before { content:''; width:5px; height:5px; border-right:1px solid; border-bottom:1px solid; transform:rotate(-45deg); }
+.attribution-group[open] > summary::before { transform:rotate(45deg); }
+.attribution-group summary strong { overflow-wrap:anywhere; }
+.attribution-track { grid-column:2 / 4; height:3px; background:var(--vscode-toolbar-hoverBackground,#80808022); }
+.attribution-bar { display:block; height:100%; background:currentColor; }
+.attribution-stocks { list-style:none; padding:0; margin:0; }
+.attribution-group p { margin:4px 0; }
+.attribution-stocks li { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:baseline; gap:3px 8px; padding:6px 0; }
+.attribution-stocks button { justify-self:start; border:0; background:transparent; color:var(--vscode-textLink-foreground); padding:0; text-align:start; }
+.attribution-stocks button:hover { text-decoration:underline; }
+.attribution-stocks small { grid-column:1 / -1; }
+@media(max-width:650px) {
+  .attribution-columns { grid-template-columns:1fr; }
+  .attribution-overview, .attribution-columns > section { padding:12px; }
+  .attribution-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #views { max-width:100%; flex-wrap:wrap; }
+}

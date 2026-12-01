@@ -7,6 +7,7 @@ import { boardHtml } from './board-view';
 import { withSectorDeadline } from './request';
 import { ChartComments } from '../charts/comment-session';
 import { loadSectorComments, supportsSectorComments } from './comments';
+import { AttributionController } from './attribution-controller';
 
 /** 只获取当前列表页或云图所需行情，按查询条件分开缓存。 */
 export class SectorBoard implements vscode.Disposable {
@@ -24,14 +25,18 @@ export class SectorBoard implements vscode.Disposable {
   private disposed = false;
   private generation = 0;
   private sent = '';
+  private queryId = 0;
+  private configRevision = 0;
   private lastCategory = '';
   private lastDirection = '';
   private readonly comments: ChartComments;
+  private readonly attribution: AttributionController;
   private displayedRows = new Map<string, string>();
   private selectedCode = '';
   private query: BoardQuery = { view: 'table', page: 1, sort: 'percent', direction: 'gainers', search: '', mapSort: 'amount' };
-  constructor(private owner: any, private provider = new SectorBoardProvider(), commentProvider = { load: loadSectorComments }) {
+  constructor(private owner: any, private provider = new SectorBoardProvider(), commentProvider = { load: loadSectorComments }, attributionProvider?: any) {
     this.provider.attach?.(owner.context.globalState);
+    this.attribution = new AttributionController(() => owner.now(), (message) => this.send(message), attributionProvider, () => owner.closedDates || []);
     this.comments = new ChartComments({
       load: (code, signal, onPartial) =>
         commentProvider.load(code, signal, this.displayedRows.get(code), this.owner.category, onPartial)
@@ -39,33 +44,33 @@ export class SectorBoard implements vscode.Disposable {
   }
   open() {
     if (this.disposed || this.owner.hidden || !this.owner.enabled) return;
-    if (this.panel) { this.panel.reveal(); this.update(); return; }
+    if (this.panel) { this.panel.reveal(); if (this.attribution.active) this.attribution.resume(); else this.update(); return; }
     const context = this.owner.context;
     const panel = (this.panel = vscode.window.createWebviewPanel('welove42.aShareTurnover.sectorBoard', '板块行情', vscode.ViewColumn.Active, {
       enableScripts: true, retainContextWhenHidden: true,
       localResourceRoots: [vscode.Uri.joinPath(context.extensionUri, 'media'), vscode.Uri.joinPath(context.extensionUri, 'dist', 'webviews')]
     }));
     this.ready = false;
-    this.sent = '';
-    this.query = { view: 'table', page: 1, sort: 'percent', direction: this.owner.direction, search: '', mapSort: 'amount' };
-    this.lastCategory = this.owner.category;
-    this.lastDirection = this.owner.direction;
     this.token = randomBytes(24).toString('hex');
     this.listeners = [
       panel.webview.onDidReceiveMessage((m) => void this.receive(m)),
       panel.onDidChangeViewState(() => {
-        if (panel.visible) { this.update(); this.showDiscussion(); }
-        else { this.cancel(); this.comments.cancel(); }
+        if (panel.visible && this.ready && this.owner.enabled && !this.owner.hidden && !this.disposed) {
+          if (this.attribution.active) this.attribution.resume();
+          else { this.update(); this.showDiscussion(); }
+        }
+        else if (!panel.visible) { this.cancel(); this.attribution.pause(); this.comments.cancel(); }
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('aShareTurnover.charts.commentsEnabled')) this.showDiscussion();
       }),
-      panel.onDidDispose(() => { this.cancel(); this.clearSelection(); this.displayedRows.clear(); clearInterval(this.timer); this.panel = undefined; this.ready = false; this.listeners.forEach((l) => l.dispose()); this.listeners = []; })
+      panel.onDidDispose(() => { this.cancel(); this.attribution.dispose(); this.clearSelection(); this.displayedRows.clear(); clearInterval(this.timer); this.panel = undefined; this.ready = false; this.listeners.forEach((l) => l.dispose()); this.listeners = []; })
     ];
     panel.webview.html = boardHtml(panel.webview, context, this.token);
     this.timer = setInterval(() => {
-      if (this.panel?.visible && statusBarRefreshAllowed(turnoverSession(this.owner.now(), this.owner.closedDates)))
-        this.update();
+      if (!this.panel?.visible || !this.ready || this.disposed || this.owner.hidden || !this.owner.enabled) return;
+      if (this.attribution.active) this.attribution.tick(this.owner.closedDates);
+      else if (statusBarRefreshAllowed(turnoverSession(this.owner.now(), this.owner.closedDates))) this.update();
     }, 10000);
   }
   private send(message: any) {
@@ -77,11 +82,32 @@ export class SectorBoard implements vscode.Disposable {
     this.sent = signature;
     this.displayedRows = new Map(data?.rows.map((row) => [row.code, row.name]));
     if (!this.displayedRows.has(this.selectedCode)) this.clearSelection();
-    this.send({ type: 'state', category: this.owner.category, direction: this.owner.direction, query: { ...this.query }, data, stale });
+    this.send({ type: 'state', category: this.owner.category, direction: this.owner.direction, query: { ...this.query }, queryId: this.queryId, configRevision: this.configRevision, data, stale });
   }
   async receive(m: any) {
     if (!this.panel?.visible || m?.token !== this.token || this.owner.hidden || !this.owner.enabled) return;
-    if (m.action === 'ready') { this.ready = true; this.update(); return; }
+    if (m.action === 'ready') {
+      // 重新加载 Webview 后，浏览器从默认列表和新的查询序号开始。
+      if (this.ready) { this.cancel(); this.attribution.leave(); this.clearSelection(); }
+      this.sent = '';
+      this.queryId = this.configRevision = 0;
+      this.query = { view: 'table', page: 1, sort: 'percent', direction: this.owner.direction, search: '', mapSort: 'amount' };
+      this.lastCategory = this.owner.category;
+      this.lastDirection = this.owner.direction;
+      this.ready = true;
+      this.update();
+      return;
+    }
+    if (m.action === 'attribution' && this.ready) {
+      const wasActive = this.attribution.active;
+      this.attribution.request(m.value);
+      if (!wasActive && this.attribution.active) { this.cancel(); this.clearSelection(); }
+      return;
+    }
+    if (m.action === 'attribution-leave' && this.ready) { this.attribution.leave(); return; }
+    if (m.action === 'attribution-stock' && this.ready) { this.attribution.openStock(m.value); return; }
+    if (m.action === 'attribution-ai' && this.ready) { this.attribution.analyze(); return; }
+    if (this.attribution.active) return;
     if (m.action === 'refresh') { this.update(true); return; }
     if (m.action === 'discussion' && this.ready) {
       if (m.value === '') { this.clearSelection(); return; }
@@ -107,6 +133,8 @@ export class SectorBoard implements vscode.Disposable {
     if (m.action === 'query') {
       const v = m.value;
       if (!v || !['table', 'heatmap'].includes(v.view) || !['percent', 'amount', 'volume'].includes(v.sort) || (v.mapSort !== undefined && !['amount', 'gainers', 'losers'].includes(v.mapSort)) || !Number.isInteger(v.page) || v.page < 1 || v.page > 100 || typeof v.search !== 'string' || v.search.length > 40) return;
+      if (m.queryId !== undefined && (!Number.isSafeInteger(m.queryId) || m.queryId <= this.queryId)) return;
+      this.queryId = m.queryId ?? 0;
       this.query = { view: v.view, page: v.page, sort: v.sort, search: v.search.trim(), direction: this.owner.direction, mapSort: v.mapSort || 'amount' };
       this.clearSelection();
       // 页面主动请求时必须回送状态，即便命中同一份缓存也要结束加载态。
@@ -134,9 +162,11 @@ export class SectorBoard implements vscode.Disposable {
     try { await config.update(key, value, target); } catch (e) { this.send({ type: 'error', message: `切换失败：${e.message}` }); }
   }
   update(force = false) {
-    if (!this.owner.enabled) this.clearSelection();
-    if (this.disposed || this.owner.hidden || !this.owner.enabled || !this.panel?.visible || !this.ready) return;
+    if (!this.owner.enabled) { this.panel?.dispose(); return; }
+    if (this.disposed || this.owner.hidden || !this.panel?.visible || !this.ready) return;
+    if (this.attribution.active) { if (!this.attribution.inflight) this.attribution.resume(); return; }
     if (this.lastCategory !== this.owner.category || this.lastDirection !== this.owner.direction) {
+      this.configRevision++;
       this.clearSelection();
       this.query.page = 1;
       if (this.lastDirection !== this.owner.direction) this.query.sort = 'percent';
@@ -193,5 +223,5 @@ export class SectorBoard implements vscode.Disposable {
   }
   private cancel() { this.generation++; this.abort?.abort(); }
   setHidden(hidden: boolean) { if (hidden) { this.cancel(); this.panel?.dispose(); } }
-  dispose() { this.disposed = true; this.cancel(); clearInterval(this.timer); this.panel?.dispose(); }
+  dispose() { this.disposed = true; this.cancel(); this.attribution.dispose(); clearInterval(this.timer); this.panel?.dispose(); }
 }

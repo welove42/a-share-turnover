@@ -14,7 +14,11 @@ function ui(missing = '') {
   };
   class Element {
     constructor(dataset = {}) {
-      Object.assign(this, { dataset, children: [], listeners: {}, textContent: '', value: '', hidden: false, disabled: false, style: { setProperty(key, value) { this[key] = String(value); } }, classList: { toggle() {} } });
+      const classes = new Set();
+      Object.assign(this, { dataset, children: [], listeners: {}, textContent: '', value: '', hidden: false, disabled: false, style: { setProperty(key, value) { this[key] = String(value); } }, classList: {
+        contains: (name) => classes.has(name),
+        toggle: (name, active = !classes.has(name)) => { if (active) classes.add(name); else classes.delete(name); return active; }
+      } });
     }
     addEventListener(name, callback) { this.listeners[name] = callback; }
     fire(name) { if (!this.disabled) this.listeners[name]?.({ key: '', preventDefault() {} }); }
@@ -38,7 +42,9 @@ function ui(missing = '') {
   const controls = {
     '[data-category]': ['industry', 'concept'].map((value) => new Element({ category: value })),
     '[data-direction]': ['gainers', 'losers'].map((value) => new Element({ direction: value })),
-    '[data-view]': ['table', 'heatmap'].map((value) => new Element({ view: value })),
+    '[data-view]': ['table', 'heatmap', 'attribution'].map((value) => new Element({ view: value })),
+    '[data-period]': ['day', '5m', '30m'].map(period => new Element({ period })),
+    '[data-attribution-group]': ['industry','concept'].map(attributionGroup => new Element({ attributionGroup })),
     '[data-map-sort]': ['amount', 'gainers', 'losers'].map((value) => new Element({ mapSort: value })),
     '[data-sort]': ['percent', 'amount', 'volume'].map((value) => new Element({ sort: value })),
     '[data-page]': ['previous', 'next', 'previous', 'next'].map((value) => new Element({ page: value })),
@@ -54,12 +60,251 @@ function ui(missing = '') {
   const receive = (message) => listeners.message({ data: { token: 'test', ...message } });
   return { get, controls, messages, state, receive, advance };
 }
+test('大盘归因独立请求，索引和时段切换拒绝迟到结果，按行业概念查看推拖与个股', () => {
+  const h = ui();
+  const [table, , attribution] = h.controls['[data-view]'];
+  const [day, five, thirty] = h.controls['[data-period]'];
+  h.state(65);
+  h.get('search').value = '银行';
+  h.get('search').fire('input');
+  h.advance(430);
+  h.state(65, 1, 'percent', '银行');
+  h.controls['[data-sort]'][1].fire('click');
+  h.state(65, 1, 'amount', '银行');
+  h.controls['[data-page]'][1].fire('click');
+  h.state(65, 2, 'amount', '银行');
+  attribution.fire('click');
+  const initial = h.messages.at(-1);
+  assert.equal(initial.action, 'attribution');
+  assert.equal(h.get('categories').hidden, true);
+  assert.equal(h.get('table-view').hidden, true);
+  assert.equal(five.disabled, true);
+  h.get('attribution-index').value = 'sh000300';
+  h.get('attribution-index').fire('change');
+  const request = h.messages.at(-1).value;
+  const stock = { symbol: 'sh600000', name: '测试银行', weightPercent: 2, changePercent: 1, points: 3 };
+  const group = { name: '银行', points: 3, count: 1, weightPercent: 2, stocks: [stock] };
+  const snapshot = { index: request.index, indexName: '沪深300', period: 'day', tradeDate: '2026-11-30',
+    asOf: Date.parse('2026-11-30T10:00:00+08:00'), fromTime: null, indexPrice: 4200, indexPercent: 1,
+    indexPoints: 42, calculatedPoints: 39, residualPoints: 3, weightDate: '2026-10-30', quoteSource: '报价源',
+    weightSource: '权重源', estimated: true, coverageWeightPercent: 65, coverageCount: 48, totalCount: 300,
+    availablePeriods: { day: true, '5m': true, '30m': false }, note: '部分覆盖', groups: [group, { ...group, name: '软件', points: -1 }],
+    concepts: [{ ...group, name: '<img>概念' }] };
+  const result = (rq, data) => h.receive({ type: 'attribution', ...rq, status: 'ready', data });
+  result(initial.value, { ...snapshot, index: initial.value.index });
+  assert.equal(h.get('attribution-result').hidden, true);
+  result(request, snapshot);
+  assert.match(h.get('attribution-name').textContent, /沪深300.*上涨/);
+  assert.match(h.get('attribution-coverage').textContent, /65.00%.*48\/300/);
+  assert.equal(h.get('attribution-residual').textContent, '+3.00 点');
+  assert.equal(thirty.disabled, true);
+  assert.equal(five.disabled, false);
+  assert.equal(h.get('attribution-positive').children.length, 1);
+  assert.equal(h.get('attribution-negative').children.length, 1);
+  const bank = h.get('attribution-positive').children[0];
+  assert.equal(bank.children[2].children.length, 0, '只在展开时绘制成分股');
+  bank.open = true;
+  bank.fire('toggle');
+  bank.children[2].children[0].children[0].fire('click');
+  assert.equal(h.messages.at(-1).action, 'attribution-stock');
+  assert.equal(h.messages.at(-1).value, stock.symbol);
+  const messages = h.messages.length;
+  h.controls['[data-attribution-group]'][1].fire('click');
+  assert.equal(h.messages.length, messages);
+  assert.match(h.get('attribution-group-note').textContent, /不能相加/);
+  assert.equal(h.get('attribution-positive').children[0].children[0].children[0].textContent, '<img>概念');
+  h.get('attribution-ai').fire('click');
+  assert.equal(h.messages.at(-1).action, 'attribution-ai');
+  five.fire('click');
+  const short = h.messages.at(-1).value;
+  assert.equal(short.period, '5m');
+  assert.ok(short.requestId > request.requestId);
+  result(request, snapshot);
+  assert.equal(h.get('attribution-result').hidden, true);
+  h.receive({ type: 'attribution', ...short, status: 'error', message: '尚未积累同日行情' });
+  assert.match(h.get('attribution-status').textContent, /尚未积累/);
+  day.fire('click');
+  h.get('refresh').fire('click');
+  assert.equal(h.messages.at(-1).action, 'attribution');
+  assert.equal(h.messages.at(-1).value.force, true);
+  const last = h.messages.at(-1).value;
+  table.fire('click');
+  assert.equal(h.messages.at(-2).action, 'attribution-leave');
+  assert.equal(h.messages.at(-1).value.page, 2);
+  assert.equal(h.messages.at(-1).value.sort, 'amount');
+  assert.equal(h.messages.at(-1).value.search, '银行');
+  result(last, snapshot);
+  assert.equal(h.get('attribution-view').hidden, true);
+  assert.equal(h.get('table-view').hidden, false);
+});
+
+test('归因期间修改涨跌方向后，列表接受重置的排序并忽略旧查询，普通云图往返回第一页', () => {
+  const h = ui();
+  const [table, map, attribution] = h.controls['[data-view]'];
+  h.state(65);
+  h.controls['[data-sort]'][1].fire('click');
+  h.state(65, 1, 'amount');
+  h.controls['[data-page]'][1].fire('click');
+  h.state(65, 2, 'amount');
+  attribution.fire('click');
+  table.fire('click');
+  const query = h.messages.at(-1);
+  assert.equal(query.value.page, 2);
+  const state = { type: 'state', category: 'industry', direction: 'losers', configRevision: 1, queryId: query.queryId,
+    query: { ...query.value, page: 1, sort: 'percent' },
+    data: { fetchedAt: 0, source: '当前跌幅榜', rows: [], total: 65 } };
+  h.receive(state);
+  assert.match(h.get('status').textContent, /当前跌幅榜/);
+  h.receive({ ...state, direction: 'gainers', configRevision: 0, data: { ...state.data, source: '旧涨幅榜' } });
+  assert.match(h.get('status').textContent, /当前跌幅榜/);
+  h.controls['[data-page]'][1].fire('click');
+  assert.equal(h.messages.at(-1).value.sort, 'percent');
+  assert.equal(h.messages.at(-1).value.page, 2);
+  h.receive({ ...state, query: { ...state.query, page: 2 } });
+  assert.match(h.get('status').textContent, /正在获取/);
+  h.state(65, 2, 'percent', '', 'industry', 'losers');
+  map.fire('click');
+  table.fire('click');
+  assert.equal(h.messages.at(-1).value.page, 1);
+});
+
+test('同指数同日刷新保留已展开板块，贡献换方向时也可继续查看，保留行情时效提示', () => {
+  const h = ui();
+  h.controls['[data-view]'][2].fire('click');
+  const request = h.messages.at(-1).value;
+  const stock = { symbol: 'sh600000', name: '银行股', weightPercent: 2, changePercent: 1, points: 1 };
+  const group = { name: '银行', points: 1, weightPercent: 2, count: 1, stocks: [stock] };
+  const data = { ...request, indexName: '上证指数', tradeDate: '2026-12-01', asOf: 0, indexPoints: 1,
+    coverageCount: 1, groups: [group], concepts: [], availablePeriods: { day: true, '5m': false, '30m': false } };
+  const publish = (updates) => h.receive({ type: 'attribution', ...request, status: 'ready', data: { ...data, ...updates } });
+  publish({ freshnessWarning: '目前为上一交易日收盘行情' });
+  assert.match(h.get('attribution-status').textContent, /上一交易日/);
+  assert.equal(h.get('attribution-status').classList.contains('freshness-warning'), true);
+  h.receive({ type: 'attribution', ...request, status: 'error', message: '行情源超时。上次快照：尚未取得收盘行情。' });
+  assert.match(h.get('attribution-status').textContent, /行情源超时.*尚未取得收盘行情/);
+  assert.equal(h.get('attribution-status').classList.contains('freshness-warning'), true);
+  h.receive({ type: 'attribution', ...request, status: 'loading', message: '正在更新' });
+  assert.equal(h.get('attribution-status').textContent, '正在更新');
+  assert.equal(h.get('attribution-status').classList.contains('freshness-warning'), false);
+  const bank = h.get('attribution-positive').children[0];
+  bank.open = true;
+  bank.fire('toggle');
+  const losses = [{ ...group, points: -2, stocks: [{ ...stock, points: -2 }] }];
+  publish({ groups: losses });
+  assert.equal(h.get('attribution-status').textContent, '');
+  assert.equal(h.get('attribution-status').classList.contains('freshness-warning'), false);
+  const updated = h.get('attribution-negative').children[0];
+  assert.equal(updated.open, true);
+  assert.equal(updated.children[2].children[0].children[1].textContent, '-2.00 点');
+  publish({ groups: losses, tradeDate: '2026-12-02' });
+  assert.equal(!!h.get('attribution-negative').children[0].open, false);
+});
+
+test('概念标签缺失时说明数据限制，可切回行业或等待概念行情恢复', () => {
+  const h = ui();
+  h.controls['[data-view]'][2].fire('click');
+  const request = h.messages.at(-1).value;
+  const [industry, concept] = h.controls['[data-attribution-group]'];
+  const columns = h.get('attribution-columns'), note = h.get('attribution-group-note');
+  const group = { name: '银行', points: 6, count: 2, weightPercent: 10, stocks: [] };
+  const data = { ...request, indexName: '上证指数', tradeDate: '2026-12-01', asOf: 0, indexPoints: 6, coverageCount: 2,
+    missingConceptCount: 2, groups: [group], concepts: [], availablePeriods: { day: true, '5m': false, '30m': false } };
+  const publish = (updated) => h.receive({ type: 'attribution', ...request, status: 'ready', data: { ...data, ...updated } });
+  publish({});
+  concept.fire('click');
+  assert.equal(columns.hidden, true);
+  assert.match(note.textContent, /暂无可核实的概念贡献，请查看行业/);
+  industry.fire('click');
+  assert.equal(columns.hidden, false);
+  assert.equal(h.get('attribution-positive').children[0].children[0].children[0].textContent, '银行');
+  concept.fire('click');
+  publish({ missingConceptCount: 1, concepts: [{ ...group, name: '科技金融' }] });
+  assert.equal(columns.hidden, false);
+  assert.match(h.get('attribution-negative').textContent, /暂无此方向贡献/);
+  assert.equal(h.get('attribution-positive').children[0].children[0].children[0].textContent, '科技金融');
+  publish({ missingConceptCount: 0, concepts: [] });
+  assert.equal(columns.hidden, false);
+  assert.match(h.get('attribution-positive').textContent, /暂无此方向贡献/);
+});
+
+test('归因区间跨交易时段失效后清除旧结果，只接受新请求的当日数据', () => {
+  const h = ui();
+  h.controls['[data-view]'][2].fire('click');
+  const [day, five] = h.controls['[data-period]'];
+  const ai = h.get('attribution-ai'), result = h.get('attribution-result');
+  const initial = h.messages.at(-1).value;
+  const available = { day: true, '5m': true, '30m': false };
+  const snapshot = { index: initial.index, indexName: '上证指数', period: 'day', asOf: Date.parse('2026-12-01T11:29:00+08:00'),
+    tradeDate: '2026-12-01', indexPrice: 3100, indexPoints: 10, indexPercent: 0.32, coverageCount: 10,
+    coverageWeightPercent: 12, calculatedPoints: 2, residualPoints: 8, availablePeriods: available, groups: [], concepts: [] };
+  const notify = (rq, status, fields = {}) => h.receive({ type: 'attribution', ...rq, status, ...fields });
+  notify(initial, 'ready', { data: snapshot });
+  five.fire('click');
+  const short = h.messages.at(-1).value;
+  const morning = { ...snapshot, period: '5m' };
+  notify(short, 'ready', { data: morning });
+  assert.equal(ai.disabled, false);
+  notify(short, 'loading');
+  assert.equal(ai.disabled, true);
+  notify(short, 'ready', { data: morning });
+  assert.equal(ai.disabled, false);
+  notify(short, 'error', { message: '请求超时' });
+  assert.equal(ai.disabled, true);
+  assert.equal(result.hidden, false);
+  assert.match(h.get('attribution-status').textContent, /显示上次归因结果/);
+  const expired = { day: true, '5m': false, '30m': false };
+  notify(short, 'error', { resetPeriod: true, availablePeriods: expired });
+  const fallback = h.messages.at(-1).value;
+  assert.equal(fallback.period, 'day');
+  assert.ok(fallback.requestId > short.requestId);
+  assert.equal(day['aria-pressed'], 'true');
+  assert.equal(five.disabled, true);
+  assert.equal(result.hidden, true);
+  notify(short, 'ready', { data: morning });
+  assert.equal(result.hidden, true);
+  assert.equal(ai.disabled, true);
+  notify(fallback, 'ready', { data: { ...snapshot, asOf: Date.parse('2026-12-01T13:00:00+08:00'), availablePeriods: expired } });
+  assert.equal(ai.disabled, false);
+  assert.equal(result.hidden, false);
+  assert.match(h.get('attribution-name').textContent, /当日/);
+  assert.match(h.get('attribution-time').textContent, /13:00/);
+  assert.match(h.get('attribution-period-note').textContent, /近5分钟样本已过期，已切回当日/);
+});
+
+test('归因返回云图沿用原显示依据，缺少指数权重时展示具体原因', () => {
+  const h = ui();
+  h.state(15);
+  const [, map, attribution] = h.controls['[data-view]'];
+  map.fire('click');
+  h.controls['[data-map-sort]'][2].fire('click');
+  h.state(15, 1, 'percent', '', 'industry', 'gainers', 'heatmap', 'losers');
+  attribution.fire('click');
+  h.get('attribution-index').value = 'sz' + '399006';
+  h.get('attribution-index').fire('change');
+  const request = h.messages.at(-1).value;
+  h.receive({ type: 'attribution', ...request, status: 'error', message: '创业板指缺少可核验的公开权重，暂时无法归因。' });
+  assert.match(h.get('attribution-status').textContent, /缺少可核验的公开权重/);
+  assert.equal(h.get('attribution-ai').disabled, true);
+  assert.equal(h.get('attribution-result').hidden, true);
+  map.fire('click');
+  assert.equal(h.messages.at(-1).value.view, 'heatmap');
+  assert.equal(h.messages.at(-1).value.mapSort, 'losers');
+  assert.equal(h.get('heatmap-view').hidden, false);
+});
+
 test('旧板块页面缺少讨论控件时仍可查看列表和详情', () => {
   const h = ui('discussion-close');
   h.state(1);
   h.get('rows').children[0].fire('click');
   assert.match(h.get('detail').textContent, /板块0.*成交额/);
   assert.equal(h.messages.some(m => m.action === 'discussion'), false);
+});
+test('保留的旧页面缺少归因面板控件时，列表及云图仍可切换', () => {
+  const h = ui('attribution-positive');
+  h.state(3);
+  assert.equal(h.controls['[data-view]'][2].hidden, true);
+  h.controls['[data-view]'][1].fire('click');
+  assert.equal(h.messages.at(-1).value.view, 'heatmap');
 });
 test('快来源先展示，增量合并不打断播放，单源失败仍保留短评并列出来源', () => {
   const h = ui();

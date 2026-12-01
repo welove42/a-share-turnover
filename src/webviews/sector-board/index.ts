@@ -1,6 +1,7 @@
 import { sectorHeatmapWeight, selectSectorHeatmapRows, type SectorHeatmapMode } from '../../shared/sector-heatmap';
 import { discussionRows } from '../shared/discussion';
 import { DanmakuPlayer } from '../shared/danmaku';
+import { createAttributionView } from './attribution-view';
 interface Row {
   code: string;
   name: string;
@@ -38,13 +39,15 @@ let category = 'industry',
   stale = false;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 const post = (action: string, value?: unknown) => vscode.postMessage({ token, action, value });
+const attribution = createAttributionView(post);
+let queryId = 0, configRevision = 0;
 const query = () => ({ view, sort, mapSort, page, search: ($('search') as HTMLInputElement).value.trim() });
 function requestPage() {
   data = null;
   clearDetail(false);
   render();
   $('status').textContent = '正在获取板块数据…';
-  post('query', query());
+  vscode.postMessage({ token, action: 'query', value: query(), queryId: ++queryId });
 }
 const n = (x: number | null) => (x == null ? '—' : x.toFixed(2));
 const pct = (x: number | null) => (x == null ? '—' : `${x > 0 ? '+' : ''}${x.toFixed(2)}%`);
@@ -152,17 +155,26 @@ function color(percent: number) {
       : 'rgb(70,80,92)';
 }
 function updateButtons() {
+  const inAttribution = !!attribution?.active;
   for (const el of document.querySelectorAll<HTMLButtonElement>('[data-category]'))
     el.classList.toggle('active', el.dataset.category === category);
   for (const el of document.querySelectorAll<HTMLButtonElement>('[data-direction]'))
     el.classList.toggle('active', el.dataset.direction === direction);
-  for (const el of document.querySelectorAll<HTMLButtonElement>('[data-view]'))
-    el.classList.toggle('active', el.dataset.view === view);
+  for (const el of document.querySelectorAll<HTMLButtonElement>('[data-view]')) {
+    if (el.dataset.view === 'attribution') el.hidden = !attribution;
+    const selected = el.dataset.view === (inAttribution ? 'attribution' : view);
+    el.classList.toggle('active', selected);
+    el.setAttribute('aria-pressed', String(selected));
+  }
   for (const el of document.querySelectorAll<HTMLButtonElement>('[data-map-sort]'))
     el.classList.toggle('active', el.dataset.mapSort === mapSort);
-  $('table-view').hidden = view !== 'table';
-  $('heatmap-view').hidden = view !== 'heatmap';
-  $('directions').hidden = view === 'heatmap';
+  $('table-view').hidden = inAttribution || view !== 'table';
+  $('heatmap-view').hidden = inAttribution || view !== 'heatmap';
+  $('directions').hidden = inAttribution || view === 'heatmap';
+  for (const id of ['categories', 'status', 'source-note', 'summary', 'board-footnote', 'board-intro']) {
+    const element = document.getElementById(id);
+    if (element) element.hidden = inAttribution;
+  }
   $('map-hint').textContent = mapSort === 'amount'
     ? '面积代表板块成交额，颜色代表涨跌幅；点击方块可查看详情。'
     : mapSort === 'gainers'
@@ -302,7 +314,7 @@ function renderMap(rows: Row[]) {
     }
   }
 }
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (view === 'heatmap' && data) renderMap(data.rows); }).observe($('heatmap'));
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => { if (!attribution?.active && view === 'heatmap' && data) renderMap(data.rows); }).observe($('heatmap'));
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-category]'))
   b.addEventListener('click', () => {
     if (b.dataset.category !== category) post('category', b.dataset.category);
@@ -316,8 +328,20 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-direction]')
   });
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))
   b.addEventListener('click', () => {
-    view = b.dataset.view!;
-    page = 1;
+    const next = b.dataset.view;
+    if (next === 'attribution') {
+      if (!attribution || attribution.active) return;
+      clearTimeout(searchTimer);
+      clearDetail(true);
+      attribution.open();
+      updateButtons();
+      return;
+    }
+    if (next !== 'table' && next !== 'heatmap') return;
+    const returning = !!attribution?.active;
+    if (returning) attribution!.close();
+    if (!returning || view !== next) page = 1;
+    view = next;
     requestPage();
   });
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-map-sort]'))
@@ -338,16 +362,26 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('[data-page]'))
     page += b.dataset.page === 'previous' ? -1 : 1;
     requestPage();
   });
-$('refresh').addEventListener('click', () => post('refresh'));
+$('refresh').addEventListener('click', () => attribution?.active ? attribution.refresh() : post('refresh'));
 $('search').addEventListener('input', () => { page = 1; clearTimeout(searchTimer); searchTimer = setTimeout(requestPage, 400); });
 window.addEventListener('message', (event) => {
   const m = event.data;
   if (!m || m.token !== token) return;
+  if (m.type === 'attribution') { attribution?.receive(m); return; }
+  if (attribution?.active) return;
   if (m.type === 'comments') { showDiscussion(m); return; }
   if (m.type === 'discussion-error' && selectedCode === m.code) { $('discussion-status').textContent = m.message; return; }
   if (m.type === 'state') {
-    if (m.query && (m.query.view !== view || m.query.search !== query().search || (m.query.page !== page && m.category === category && m.direction === direction) || m.query.sort !== sort || (m.query.mapSort && m.query.mapSort !== mapSort))) return;
-    if (m.category !== category || m.direction !== direction) { clearDetail(false); page = 1; }
+    if ((m.queryId !== undefined && m.queryId !== queryId) ||
+        (m.configRevision !== undefined && m.configRevision < configRevision)) return;
+    const configChanged = m.category !== category || m.direction !== direction;
+    const resetSort = m.direction !== direction && m.query?.sort === 'percent';
+    if (m.query && (m.query.view !== view || m.query.search !== query().search ||
+        (!configChanged && m.query.page !== page) || (!resetSort && m.query.sort !== sort) ||
+        (m.query.mapSort && m.query.mapSort !== mapSort))) return;
+    if (m.configRevision !== undefined) configRevision = m.configRevision;
+    if (configChanged) { clearDetail(false); page = m.query?.page ?? 1; }
+    if (resetSort) sort = 'percent';
     category = m.category;
     direction = m.direction;
     data = m.data;

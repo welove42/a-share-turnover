@@ -1,6 +1,7 @@
 /** 右侧分析面板的会话状态机。会话切换时递增代次，迟到的网络响应不能覆盖新会话。 */
 import { html } from './view';
 import type { AnalysisTargetOption } from '../../shared/types';
+import type { AttributionGroup, AttributionSnapshot, AttributionStock } from '../../shared/market-attribution';
 import type { AnalysisDependencies } from './dependencies';
 import type {
   AiConfiguration,
@@ -40,6 +41,133 @@ function readConfig(): AiConfiguration {
       ? (config.inspect<string>(key)?.globalValue ?? config.inspect<string>(key)?.defaultValue ?? '')
       : config.get(key, '');
   return { url: read('ai.baseUrl'), model: read('ai.model') };
+}
+
+interface AttributionTurn {
+  question: string;
+  snapshot: AnalysisSnapshot;
+}
+
+const attributionTime = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit'
+});
+const attributionIndices: readonly string[] = ['sh000001', 'sh000300', 'sz399001', 'sz399006'];
+
+function attributionTurn(data: AttributionSnapshot): AttributionTurn | undefined {
+  const validTime = (value: unknown): value is number =>
+    typeof value === 'number' && value > 0 && Number.isFinite(new Date(value).getTime());
+  const date = (value: string | null) => {
+    const match = typeof value === 'string' && /^(\d{4})-?(\d{2})-?(\d{2})$/.exec(value);
+    if (!match) return;
+    const normalized = `${match[1]}-${match[2]}-${match[3]}`;
+    const timestamp = Date.parse(normalized + 'T00:00:00Z');
+    return Number.isFinite(timestamp) && new Date(timestamp).toISOString().slice(0, 10) === normalized
+      ? normalized
+      : undefined;
+  };
+  const label = (value: unknown, limit = 80) =>
+    typeof value === 'string'
+      ? value
+          .replace(/[\u0000-\u001f\u007f]/g, ' ')
+          .trim()
+          .slice(0, limit)
+      : '';
+  const weight = (value: number) => Number.isFinite(value) && value >= 0 && value <= 100.1;
+  if (!data || !attributionIndices.includes(data.index)) return;
+  const periodNames = { day: '当日', '5m': '近5分钟', '30m': '近30分钟' };
+  if (!Object.hasOwn(periodNames, data.period) || data.availablePeriods?.[data.period] !== true) return;
+  const tradeDate = date(data.tradeDate);
+  const weightDate = date(data.weightDate);
+  if (
+    !validTime(data.asOf) ||
+    !tradeDate ||
+    tradeDate !== attributionTime.format(data.asOf).slice(0, 10) ||
+    (data.period !== 'day' &&
+      (!validTime(data.fromTime) ||
+        data.fromTime >= data.asOf ||
+        attributionTime.format(data.fromTime).slice(0, 10) !== tradeDate)) ||
+    (data.weightDate !== null && (!weightDate || weightDate > tradeDate)) ||
+    !label(data.indexName) ||
+    !label(data.weightSource) ||
+    !label(data.quoteSource) ||
+    typeof data.estimated !== 'boolean' ||
+    !Number.isFinite(data.indexPrice) ||
+    data.indexPrice <= 0 ||
+    ![data.indexPoints, data.indexPercent, data.calculatedPoints, data.residualPoints].every(Number.isFinite) ||
+    !Number.isInteger(data.coverageCount) ||
+    data.coverageCount < 1 ||
+    !Number.isInteger(data.totalCount) ||
+    data.totalCount < data.coverageCount ||
+    (data.coverageWeightPercent !== null && !weight(data.coverageWeightPercent)) ||
+    !Array.isArray(data.groups)
+  )
+    return;
+  const validGroup = (group: AttributionGroup) =>
+    group &&
+    label(group.name) &&
+    Number.isFinite(group.points) &&
+    weight(group.weightPercent) &&
+    Number.isInteger(group.count) &&
+    group.count > 0 &&
+    Array.isArray(group.stocks);
+  const validStock = (stock: AttributionStock) =>
+    stock &&
+    /^(sh|sz|bj)\d{6}$/.test(stock.symbol) &&
+    label(stock.name) &&
+    weight(stock.weightPercent) &&
+    Number.isFinite(stock.changePercent) &&
+    Number.isFinite(stock.points);
+  const groups = data.groups.filter(validGroup).sort((a, b) => b.points - a.points);
+  if (!groups.length) return;
+  const describe = (group: AttributionGroup) => {
+    const stocks = group.stocks
+      .filter(validStock)
+      .sort((a, b) => Math.abs(b.points) - Math.abs(a.points))
+      .slice(0, 2);
+    const samples = stocks.map(
+      (s) =>
+        `${label(s.name, 24)}(${s.symbol}) 权重${s.weightPercent.toFixed(3)}% 区间涨跌${s.changePercent.toFixed(2)}% 贡献${s.points.toFixed(2)}点`
+    );
+    return (
+      `${label(group.name, 36)} ${group.points.toFixed(2)}点，权重${group.weightPercent.toFixed(2)}%，${group.count}只` +
+      (samples.length ? `；主要成分：${samples.join('、')}` : '')
+    );
+  };
+  const positive = groups.filter((g) => g.points > 0).slice(0, 3);
+  const negative = groups
+    .filter((g) => g.points < 0)
+    .reverse()
+    .slice(0, 3);
+  const time = attributionTime.format(data.asOf);
+  const interval = data.period !== 'day' ? `${attributionTime.format(data.fromTime!)} 至 ${time}` : time;
+  const notes = label(data.note, 350);
+  const freshnessWarning = label(data.freshnessWarning, 300);
+  const attributionTimeNote = `${label(data.indexName)}${periodNames[data.period]}的行业贡献计算截至北京时间 ${time}。追问刷新指数或个股报价时，行业贡献仍沿用这个时点的计算结果。需要最新归因时，请回到「大盘归因」刷新并再次点击「AI 解读」。`;
+  return {
+    question: [
+      `请解读${label(data.indexName)}（${data.index}）${periodNames[data.period]}的行业点数贡献，说明主要拉动、拖累及关键成分。以本次快照为准，明确估算误差与覆盖缺口，勿将历史行情称为实时行情。`,
+      `交易日 ${tradeDate}；行情时间（北京）${interval}；行情来源 ${label(data.quoteSource)}。`,
+      `指数 ${data.indexPrice.toFixed(2)} 点；区间变动 ${data.indexPoints.toFixed(2)} 点（${data.indexPercent.toFixed(2)}%）。`,
+      `权重日期 ${weightDate || '未披露'}；权重来源 ${label(data.weightSource)}；贡献口径 ${data.estimated ? '估算' : '页面标记为非估算'}。`,
+      `覆盖 ${data.coverageCount}/${data.totalCount} 只；覆盖权重 ${data.coverageWeightPercent === null ? '未知' : data.coverageWeightPercent.toFixed(2) + '%'}；已归因 ${data.calculatedPoints.toFixed(2)} 点；未归因差额 ${data.residualPoints.toFixed(2)} 点。`,
+      attributionTimeNote,
+      '正贡献行业：' + (positive.map(describe).join('\n') || '已覆盖行业中无正贡献'),
+      '负贡献行业：' + (negative.map(describe).join('\n') || '已覆盖行业中无负贡献'),
+      ...(notes ? ['数据说明：' + notes] : [])
+    ].join('\n'),
+    snapshot: {
+      target: data.index,
+      capturedAt: new Date(data.asOf).toISOString(),
+      timeZone: 'Asia/Shanghai',
+      notes: freshnessWarning ? [attributionTimeNote, freshnessWarning] : [attributionTimeNote]
+    }
+  };
 }
 class AiAnalysisController {
   private agent = new AnalysisAgent();
@@ -383,9 +511,10 @@ class AiAnalysisController {
     this.draft = record.draft || '';
     this.status = '已恢复历史对话 · 追问时自动检查行情并按需补查';
   }
-  async selectTarget(symbol: string) {
+  async selectTarget(symbol: string, attribution?: AttributionTurn) {
     const intent = (this.selectionIntent = (this.selectionIntent || 0) + 1);
     if (symbol === this.target && this.messages.length) {
+      if (attribution) return this.analyze(undefined, attribution);
       this.publish();
       return;
     }
@@ -397,11 +526,12 @@ class AiAnalysisController {
       this.restoreSession(saved);
       void this.saveCurrent();
       this.publish();
+      if (attribution) return this.analyze(undefined, attribution);
       return;
     }
     this.resetCurrent();
     this.target = symbol;
-    return this.analyze();
+    return this.analyze(undefined, attribution);
   }
   async showHistory() {
     if (this.hidden || this.disposed) return;
@@ -489,13 +619,27 @@ class AiAnalysisController {
         : '选择分析对象';
   }
   async open(target?: string | { symbol?: string }): Promise<void> {
-    if (this.hidden || this.disposed) return;
     const symbol = typeof target === 'string' ? target : target?.symbol;
+    return this.focusAnalysis(symbol);
+  }
+  async openAttribution(data: AttributionSnapshot): Promise<void> {
+    if (this.hidden || this.disposed) return;
+    const turn = attributionTurn(data);
+    if (turn) await this.focusAnalysis('market', turn);
+  }
+  private async focusAnalysis(symbol?: string, attribution?: AttributionTurn): Promise<void> {
+    if (this.hidden || this.disposed) return;
     const intent = (this.openIntent = (this.openIntent || 0) + 1);
     await vscode.commands.executeCommand(`${VIEW}.focus`);
     if (this.hidden || this.disposed || intent !== this.openIntent) return;
     this.historyVisible = false;
-    if (symbol && (symbol === 'market' || /^(?:sh|sz|bj)\d{6}$/.test(symbol))) return this.selectTarget(symbol);
+    if (attribution && this.busy) {
+      this.status = '当前分析进行中，请在完成或停止后再次点击归因解读。';
+      this.publish();
+      return;
+    }
+    if (symbol && (symbol === 'market' || /^(?:sh|sz|bj)\d{6}$/.test(symbol)))
+      return this.selectTarget(symbol, attribution);
     if (!this.target) return this.choose();
     this.publish();
   }
@@ -568,11 +712,11 @@ class AiAnalysisController {
       );
     this.publish();
   }
-  async analyze(question?: string): Promise<void> {
+  async analyze(question?: string, attribution?: AttributionTurn): Promise<void> {
     if (this.hidden || this.disposed || this.busy) return;
-    const followup = typeof question === 'string';
     const followupHistory = this.interruptedHistory || this.history;
-    if (followup && (!question.trim() || question.length > 2000 || !followupHistory.length)) return;
+    if (typeof question === 'string' && (!question.trim() || question.length > 2000 || !followupHistory.length)) return;
+    const followup = attribution ? followupHistory.length > 0 : typeof question === 'string';
     if (!this.target) return this.choose();
     this.stop();
     const generation = this.generation,
@@ -604,15 +748,24 @@ class AiAnalysisController {
         this.resetCurrent();
         this.sessionId = randomUUID();
         this.createdAt = Date.now();
-        this.status = '正在汇总月线、周线、日线、分时及市场环境…';
-        this.publish();
       }
-      this.status = followup ? '正在检查行情时效…' : '正在汇总多周期与市场环境…';
+      this.status = attribution
+        ? '正在解读所选指数的行业贡献…'
+        : followup
+          ? '正在检查行情时效…'
+          : '正在汇总多周期与市场环境…';
       this.publish();
-      const snapshot = await this.agentData.prepare(this.target, this.snapshot, question, abort.signal);
+      // 同一大盘会话可以依次解读不同指数。追问和省略代码的工具调用沿用最后一次选定的指数。
+      const analysisTarget =
+        attribution?.snapshot.target ??
+        (followup && this.target === 'market' && this.snapshot && attributionIndices.includes(this.snapshot.target)
+          ? this.snapshot.target
+          : this.target);
+      const snapshot =
+        attribution?.snapshot ?? (await this.agentData.prepare(analysisTarget, this.snapshot, question, abort.signal));
       if (!active()) return;
       this.snapshot = snapshot;
-      const content = followup ? question.trim() : `请综合分析 ${this.name()}，结合各周期和市场背景。`;
+      const content = attribution?.question ?? question?.trim() ?? `请综合分析 ${this.name()}，结合各周期和市场背景。`;
       let prior = followup ? followupHistory : [];
       const aiOptions = {
         url,
@@ -680,7 +833,7 @@ class AiAnalysisController {
           (symbol) => this.stocks?.quotes.get(symbol)?.name
         ) || null;
       const preferences = vscode.workspace.getConfiguration('aShareTurnover');
-      if (this.interests && preferences.get('ai.profileEnabled', true)) {
+      if (!attribution && this.interests && preferences.get('ai.profileEnabled', true)) {
         this.status = '正在整理关注点与用户画像…';
         this.publish();
         try {
@@ -693,7 +846,7 @@ class AiAnalysisController {
         if (!active()) return;
       }
       let memoryNote = '';
-      if (followup && preferences.get('ai.semanticMemory', true) && Date.now() >= this.memoryRetryAt) {
+      if (!attribution && followup && preferences.get('ai.semanticMemory', true) && Date.now() >= this.memoryRetryAt) {
         this.status = '正在检查对话记忆…';
         this.publish();
         const started = Date.now();
@@ -773,7 +926,7 @@ class AiAnalysisController {
           : []),
         user
       ];
-      this.messages.push({ role: 'user', content: followup ? question.trim() : `分析 ${this.name()}` }, answer);
+      this.messages.push({ role: 'user', content: attribution || followup ? content : `分析 ${this.name()}` }, answer);
       this.pendingAnswer = answer;
       this.pendingTurn = { prior, user, answer };
       this.status = PHASES.connecting;
@@ -790,8 +943,9 @@ class AiAnalysisController {
       const result = await this.agent.run({
         request: this.requestTurn,
         data: this.agentData,
-        target: this.target,
-        snapshot: this.snapshot,
+        target: analysisTarget,
+        // 归因已用所选指数与区间的真实快照构造问题，跳过通用“大盘缺口”预查，模型仍可按需调用工具。
+        snapshot: attribution ? undefined : this.snapshot,
         onSnapshot: (snapshot) => {
           if (active()) {
             this.snapshot = snapshot;
@@ -851,7 +1005,7 @@ class AiAnalysisController {
       this.interruptedHistory = null;
       answer.content = result.content;
       this.snapshot = {
-        ...applyEvidence(this.snapshot!, this.target, result.evidence),
+        ...applyEvidence(this.snapshot!, analysisTarget, result.evidence),
         agent: { report: result.report, evidence: result.evidence }
       };
       this.history = [...prior, user, { role: 'assistant', content: result.content }] as ChatMessage[];

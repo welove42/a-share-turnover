@@ -166,6 +166,7 @@ async function activate(context) {
     ai,
     bind('welove42.aShareTurnover.ai.open', (element) => ai.open(element)),
     bind('welove42.aShareTurnover.ai.market', () => ai.open('market')),
+    bind('welove42.aShareTurnover.ai.attribution', (snapshot) => ai.openAttribution(snapshot)),
     bind('welove42.aShareTurnover.ai.chart', () => ai.open(charts.visibleState()?.symbol)),
     bind('welove42.aShareTurnover.settings.open', () => settings.open()),
     bind('welove42.aShareTurnover.commodities.add', (input) => commodities.add(input)),

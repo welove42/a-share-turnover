@@ -32,6 +32,225 @@ async function setup(options = {}, configured = true) {
   return { h, c, panel, requests };
 }
 
+function attributionSample() {
+  const stock = { symbol: 'sz000333', name: '美的集团', weightPercent: 3.21, changePercent: 1.87, points: 2.14 };
+  const group = { name: '家用电器', points: 2.46, weightPercent: 5.16, count: 3, stocks: [stock] };
+  return {
+    index: 'sz399001',
+    indexName: '深证成指',
+    period: '5m',
+    tradeDate: '2026-12-01',
+    asOf: Date.parse('2026-12-01T10:10:00+08:00'),
+    fromTime: Date.parse('2026-12-01T10:05:00+08:00'),
+    indexPrice: 12000.05,
+    indexPoints: 3.4,
+    indexPercent: 0.03,
+    weightDate: '2026-10-30',
+    weightSource: '指数公司月末权重',
+    quoteSource: '腾讯行情',
+    estimated: true,
+    coverageWeightPercent: 22.93,
+    coverageCount: 10,
+    totalCount: 500,
+    calculatedPoints: 1.58,
+    residualPoints: 1.82,
+    groups: [
+      group,
+      {
+        ...group,
+        name: '银行',
+        points: -0.88,
+        stocks: [{ symbol: 'sz000001', name: '平安银行', weightPercent: 1.2, changePercent: -0.4, points: -0.58 }]
+      }
+    ],
+    concepts: [{ ...group, name: '重复主题' }],
+    availablePeriods: { day: true, '5m': true, '30m': false },
+    note: '本次仅覆盖已披露权重的成分。'
+  };
+}
+
+test('指数归因直接发起首问，保留市场会话并可追问，切回历史时只发送一次所选区间', async () => {
+  const collects = [];
+  const { c, panel, requests } = await setup({
+    collect: async (target) => {
+      collects.push(target);
+      return { ...sample(), target };
+    }
+  });
+  const data = attributionSample();
+  try {
+    await c.openAttribution(data);
+    assert.deepEqual(collects, []);
+    assert.equal(requests.length, 1);
+    const current = requests[0].messages.at(-1);
+    assert.equal(current.role, 'user');
+    for (const fragment of [
+      '深证成指',
+      data.index,
+      '近5分钟',
+      '2026-12-01 10:05:00',
+      '10:10:00',
+      '权重日期 2026-10-30',
+      '腾讯行情',
+      '指数公司月末权重',
+      '估算',
+      '10/500',
+      '22.93%',
+      '1.58 点',
+      '1.82 点',
+      '家用电器 2.46点',
+      '银行 -0.88点',
+      '美的集团(sz000333)',
+      '平安银行(sz000001)',
+      '贡献-0.58点'
+    ]) {
+      assert.ok(current.content.includes(fragment), fragment);
+    }
+    assert.doesNotMatch(current.content, /重复主题/);
+    assert.equal(c.messages[0].content, current.content);
+    const marketSession = c.sessionId;
+    await c.analyze('刚才的主要拖累来自哪里？');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(collects, [data.index]);
+    assert.ok(requests[1].messages.some((m) => m.content === current.content));
+    await c.open('sz000333');
+    assert.equal(requests.length, 3);
+    await c.openAttribution({ ...data, period: 'day', weightDate: null, coverageWeightPercent: null });
+    assert.equal(c.sessionId, marketSession);
+    assert.equal(requests.length, 4);
+    assert.deepEqual(collects, [data.index, 'sz000333']);
+    assert.match(requests[3].messages.at(-1).content, /当日[\s\S]*权重日期 未披露[\s\S]*覆盖权重 未知/);
+    assert.doesNotMatch(JSON.stringify(panel.webview.messages), /never-send-to-webview/);
+  } finally {
+    c.dispose();
+  }
+});
+
+test('追问刷新指数报价时仍把上次行业贡献的计算时点传给模型，最新归因需回到页面刷新解读', async () => {
+  const { AgentData } = harness().load('../dist/features/ai/agent-data');
+  const attribution = attributionSample();
+  const refreshed = attribution.asOf + 15 * 60_000;
+  const agentData = new AgentData({}, () => refreshed);
+  agentData.execute = async (tool, args, target) => {
+    if (tool === 'get_quote') return { symbol: target, price: 12025, timestamp: '20261201102500' };
+    if (tool === 'get_technical') return { period: args.period, summary: { state: '已更新' } };
+    if (tool === 'get_market')
+      return {
+        market: {
+          amount: 2000,
+          benchmarks: [{ price: 12025 }],
+          markets: [{ breadth: { advancing: 200, declining: 100 } }]
+        }
+      };
+    return { sectors: { applicable: false } };
+  };
+  const { c, requests } = await setup({ agentData });
+  try {
+    await c.openAttribution(attribution);
+    const first = requests[0].messages.at(-1).content;
+    assert.match(first, /行业贡献计算截至北京时间 2026-12-01 10:10:00/);
+    assert.match(first, /回到「大盘归因」刷新并再次点击「AI 解读」/);
+    await c.analyze('现在指数是多少，最新的行业贡献也更新了吗？');
+    const request = requests.at(-1).messages;
+    const market = JSON.parse(
+      request
+        .find((message) => message.content.startsWith('当前行情快照'))
+        .content.split('\n')
+        .slice(1)
+        .join('\n')
+    );
+    assert.equal(market.capturedAt, new Date(refreshed).toISOString());
+    assert.equal(market.quote.price, 12025);
+    assert.match(market.notes.join('\n'), /行业贡献计算截至北京时间 2026-12-01 10:10:00/);
+    assert.match(market.notes.join('\n'), /追问刷新指数或个股报价时，行业贡献仍沿用这个时点/);
+    assert.match(market.notes.join('\n'), /回到「大盘归因」刷新并再次点击「AI 解读」/);
+    assert.doesNotMatch(market.notes.join('\n'), /行业贡献计算截至北京时间 2026-12-01 10:25:00/);
+  } finally {
+    c.dispose();
+  }
+});
+
+test('无有效归因、未积累区间基线、时间不一致或老板键隐藏时均不发送 AI 请求', async () => {
+  const { c, requests } = await setup();
+  const data = attributionSample();
+  try {
+    for (const value of [
+      null,
+      {},
+      { ...data, groups: [] },
+      { ...data, coverageCount: 0 },
+      { ...data, fromTime: null },
+      { ...data, period: '30m' },
+      { ...data, weightDate: '2026-12-02' },
+      { ...data, weightDate: '2026-11-31' },
+      { ...data, tradeDate: '2026-11-30' },
+      { ...data, indexPoints: NaN },
+      { ...data, quoteSource: '' }
+    ])
+      await c.openAttribution(value);
+    assert.equal(c.messages.length, 0);
+    c.setHidden(true);
+    await c.openAttribution(data);
+    assert.equal(requests.length, 0);
+  } finally {
+    c.dispose();
+  }
+});
+
+test('收盘尚未确认的页面快照将原始警示发送给 AI，并保留到可延续的行情备注', async () => {
+  const { c, requests } = await setup();
+  const warning = '仅取得 2026-12-01 14:58:30 的盘中快照，尚未确认当天收盘行情。';
+  const data = {
+    ...attributionSample(),
+    period: 'day',
+    fromTime: null,
+    asOf: Date.parse('2026-12-01T14:58:30+08:00'),
+    freshnessWarning: warning,
+    note: warning + '参考权重采用上月末披露值。'
+  };
+  try {
+    await c.openAttribution(data);
+    assert.ok(requests[0].messages.at(-1).content.includes(warning));
+    assert.ok(c.snapshot.notes.includes(warning));
+    assert.ok(c.record().snapshot.notes.includes(warning));
+  } finally {
+    c.dispose();
+  }
+});
+
+test('打开行业解读不会用页面数据学习用户画像，重复点击也不会并行启动另一轮', async () => {
+  let finish;
+  const requests = [];
+  const { c } = await setup({
+    interests: {
+      noteSector() {},
+      summary() {
+        return null;
+      }
+    },
+    requestTurn: (args) => {
+      requests.push(args);
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    }
+  });
+  try {
+    const pending = c.openAttribution(attributionSample());
+    await tick();
+    assert.equal(requests.length, 1);
+    assert.equal(c.busy, true);
+    assert.match(requests[0].messages.at(-1).content, /行业点数贡献/);
+    await c.openAttribution(attributionSample());
+    assert.equal(requests.length, 1);
+    finish({ content: '按照权重覆盖范围解读。', calls: [] });
+    await pending;
+    assert.equal(c.messages.length, 2);
+  } finally {
+    c.dispose();
+  }
+});
+
 test('首次整理画像后带入分析，当前问题优先；追问不重复问仓位，关闭后不发送画像', async () => {
   const calls = [];
   const { c, h } = await setup({
