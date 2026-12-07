@@ -108,6 +108,31 @@ test('自动与手动夜盘展示独立报价、基准和交易日，切换不�
   }
 });
 
+test('周一20点整开始的有效成交显示为次一交易日夜盘', async () => {
+  const h = setup();
+  try {
+    h.setNow('2026-12-08T01:00:30Z'); // Monday 20:00:30 ET.
+    h.c.overseas.request = async () => regularLine().replace('2026-12-04 16:00:00', '2026-12-07 16:00:00');
+    h.setResult(
+      nightLine({ traded: 'Dec 07 08:00:30PM EST', updated: '2026-12-08 09:00:30' }).replace(
+        'Dec 04 04:00PM EST',
+        'Dec 07 04:00PM EST'
+      )
+    );
+    await h.c.overseas.refresh('us');
+    const info = h.c.overseas.displayInfo('usAAPL');
+    assert.equal(info.phase, 'overnight');
+    assert.equal(info.quote.tradingDate, '2026-12-08');
+    assert.equal(info.quote.price, 102);
+    assert.equal(info.description, '夜盘');
+    const row = h.c.getTreeItem(h.c.overseas.element('usAAPL'));
+    assert.match(row.tooltip.value, /所属交易日：2026-12-08/);
+    assert.doesNotMatch(row.description, /夜盘暂无/);
+  } finally {
+    h.c.dispose();
+  }
+});
+
 test('夜盘跨纽约午夜依所属交易日展示，重启时明确标为缓存', async () => {
   const h = setup();
   let restored;

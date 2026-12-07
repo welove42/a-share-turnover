@@ -170,7 +170,7 @@ function validExtended(q, now = new Date()) {
       ? clock.phase === 'pre' && q.regularTimestamp.slice(0, 8) < q.timestamp.slice(0, 8)
       : clock.minute >= (q.earlyClose ? 780 : 960) &&
           (!q.earlyClose || clock.earlyClose || !clock.calendarCovered) &&
-          clock.minute <= (clock.earlyClose ? 1020 : 1200) &&
+          (clock.earlyClose ? clock.minute <= 1020 : clock.minute < US_NIGHT_START_MINUTE) &&
           !usMarketDay(clock.date).closed &&
           q.regularTimestamp.slice(0, 8) === q.timestamp.slice(0, 8) &&
           regularMinute >= 570 &&
@@ -230,7 +230,7 @@ function parseExtended(text, symbols, now = new Date()) {
       const phase =
         time.minute >= 240 && time.minute < 570
           ? 'pre'
-          : time.minute >= 780 && time.minute <= 1200 && time.date === regular.date
+          : time.minute >= 780 && time.minute < US_NIGHT_START_MINUTE && time.date === regular.date
             ? 'post'
             : usClock(new Date(time.epoch)).phase === 'overnight'
               ? 'overnight'

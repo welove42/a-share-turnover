@@ -128,6 +128,28 @@ test('场外时段20点37分的有效夜盘行情归入下一交易日', () => {
   assert.equal(validExtended(quote, now), true);
 });
 
+test('普通交易日盘后和夜盘在20点准确交接，旧的误分类缓存不再通过校验', () => {
+  const cases = [
+    ['Dec 07 07:59:59PM EST', '2026-12-08 08:59:59', '2026-12-08T00:59:59Z', 'post', '2026-12-07'],
+    ['Dec 07 08:00PM EST', '2026-12-08 09:00:00', '2026-12-08T01:00:00Z', 'overnight', '2026-12-08'],
+    ['Dec 07 08:00:30PM EST', '2026-12-08 09:00:30', '2026-12-08T01:00:30Z', 'overnight', '2026-12-08'],
+    ['Dec 07 08:01PM EST', '2026-12-08 09:01:00', '2026-12-08T01:01:00Z', 'overnight', '2026-12-08']
+  ];
+  for (const [extendedTime, update, instant, phase, tradingDate] of cases) {
+    const now = new Date(instant);
+    const quote = parseExtended(
+      quoteLine({ extendedTime, regularTime: 'Dec 07 04:00PM EST', update }),
+      ['usAAPL'],
+      now
+    ).quotes.get('usAAPL');
+    assert.ok(quote, extendedTime);
+    assert.equal(quote.phase, phase, extendedTime);
+    assert.equal(quote.tradingDate, tradingDate, extendedTime);
+    assert.equal(validExtended(quote, now), true, extendedTime);
+    if (phase === 'overnight') assert.equal(validExtended({ ...quote, phase: 'post' }, now), false);
+  }
+});
+
 test('夜盘拒绝错误交易日或并非收盘的参考价，支持假期前提前收盘基准', () => {
   const now = new Date('2026-12-07T02:10:00Z');
   for (const regularTime of ['Dec 03 04:00PM EST', 'Dec 04 08:00AM EST', 'Dec 06 04:00PM EST']) {
