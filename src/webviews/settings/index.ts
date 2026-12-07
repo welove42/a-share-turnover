@@ -44,7 +44,10 @@ interface PageElements {
         const condition = row.field.visibleWhen;
         row.element.hidden =
           (selected !== 'all' && selected !== id) ||
-          (condition && values[condition.key] !== condition.value) ||
+          (condition &&
+            !(Array.isArray(condition.value)
+              ? condition.value.includes(values[condition.key])
+              : values[condition.key] === condition.value)) ||
           !`${section.title} ${row.field.label} ${row.field.help} ${(row.field.items || []).map((item) => item.name + ' ' + item.id).join(' ')} ${(row.field.stockGroups || []).map((g) => g.name).join(' ')}`
             .toLowerCase()
             .includes(search);
@@ -667,9 +670,7 @@ interface PageElements {
       $('dependencies').textContent =
         !values.enabled && (values['temperature.enabled'] || values['risk.enabled'])
           ? '市场温度和风险提示需要开启“显示成交额”。'
-          : !values['stocks.enabled'] && values['risk.enabled']
-            ? '风险提示需要开启“启用自选行情”。'
-            : '';
+          : '';
       updateKeyStatus();
       filter();
     }

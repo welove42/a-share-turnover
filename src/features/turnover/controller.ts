@@ -9,6 +9,8 @@ import { TemperatureHistory } from '../temperature/history';
 import { TemperatureChartController } from '../temperature/chart';
 import { TurnoverAlerts } from './alerts';
 import { marketBreadth, type TemperatureDisplayMode } from '../temperature/breadth';
+import { stockColors } from '../watchlist/colors';
+import { StockSettings } from '../watchlist/settings';
 
 const LAST_TEMPERATURE_SNAPSHOT = 'temperatureLastValidSnapshot';
 
@@ -39,6 +41,7 @@ class TurnoverController {
   declare temperatureHistory: TemperatureHistory;
   declare temperatureChart: TemperatureChartController;
   declare provider: any;
+  private stockSettings: StockSettings;
   declare config: {
     enabled: boolean;
     comparisonMode: string;
@@ -106,6 +109,7 @@ class TurnoverController {
 
   constructor(context, provider?: MarketProvider, now = () => new Date()) {
     this.context = context;
+    this.stockSettings = new StockSettings(context);
     this.now = now;
     this.disposed = false;
     this.lastAttempt = -Infinity;
@@ -324,7 +328,9 @@ class TurnoverController {
       this.temperatureChart.update();
       return;
     }
-    const result = view(this.snapshot, this.state, this.config, clock, now);
+    // 读取自选设置及其本机回退值；每次本地渲染均更新配色，不需要重新请求行情。
+    const palette = stockColors((key, fallback) => this.stockSettings.get(key, fallback));
+    const result = view(this.snapshot, this.state, { ...this.config, stockColors: palette }, clock, now);
     const risk = marketRisk(this.snapshot, this.state, this.riskSource?.(), clock, now, this.config.risk);
     if (risk) {
       result.text += ` | $(warning) ${risk.label}`;
@@ -343,7 +349,11 @@ class TurnoverController {
       this.item.tooltip = tooltip;
     }
     if (!previous || result.color !== previous.color) {
-      this.item.color = result.color ? new vscode.ThemeColor(result.color) : undefined;
+      this.item.color = result.color?.startsWith('#')
+        ? result.color
+        : result.color
+          ? new vscode.ThemeColor(result.color)
+          : undefined;
     }
     if (!previous || result.accessibility !== previous.accessibility) {
       this.item.accessibilityInformation = { label: result.accessibility };

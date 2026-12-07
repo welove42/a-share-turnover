@@ -1,5 +1,6 @@
 import { PHASE_LABELS, timeToMinute, tradingMinute, shanghaiClock } from './market';
 import { turnoverSignal } from './alerts';
+import { stockStatusColor } from '../watchlist/colors';
 
 function money(amount) {
   return `${(amount / 1e8).toFixed(2)}亿`;
@@ -91,22 +92,23 @@ function view(snapshot, state, config, clock, now = new Date()) {
     '',
     '点击打开刷新、暂停及比较口径菜单。'
   );
-  let color =
+  let direction =
     config.colorMode === 'redUpGreenDown' && comparison && !problem && !staleDay && !state.paused
       ? comparison.delta > 0
-        ? 'charts.red'
+        ? 1
         : comparison.delta < 0
-          ? 'charts.green'
-          : undefined
-      : undefined;
+          ? -1
+          : 0
+      : 0;
   const signal = config.turnoverAlerts?.colorize && turnoverSignal(snapshot, state, config, clock, now);
   if (signal) {
-    color = signal.color;
+    direction = signal.direction === 'up' ? 1 : -1;
     lines.push(
       '',
-      `成交额${signal.label}已超过 ${signal.threshold}% 变色阈值；放量红色，缩量绿色。可在插件设置的“涨跌提醒与风险”中调整。`
+      `成交额${signal.label}已超过 ${signal.threshold}% 变色阈值；颜色遵循自选配色。可在插件设置的“涨跌提醒与风险”中调整。`
     );
   }
+  const color = stockStatusColor(direction, config.stockColors || { mode: 'redUpGreenDown' });
   const accessibility = `${text.replace(/\$\([^)]+\)\s*/g, '')}。统计沪深A股成交额；比较口径：${mode === 'sameTime' ? '昨日同刻' : '昨日全天'}；状态：${suffix}${snapshot ? `；行情日期：${snapshot.date}` : ''}。`;
   return { text, markdown: lines.join('\n'), color, accessibility };
 }

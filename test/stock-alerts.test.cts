@@ -14,7 +14,7 @@ function setup(mode = 'whenVisible') {
     calls = 0;
   const q = { symbol: 'sh600105', name: '测试股', percent: 7.1, date: '2026-11-04', timestamp: '20261104103000' };
   const stocks = {
-    config: { enabled: true, symbols: ['sh600105'], closedDates: [] },
+    config: { symbols: ['sh600105'], closedDates: [] },
     paused: false,
     quotes: new Map([[q.symbol, q]]),
     stale: () => false,
@@ -220,6 +220,131 @@ test('一直提醒模式在老板键下继续检测涨跌停转移，源错误�
     s.c.dispose();
   }
 });
+
+test('调整轮播、颜色和分组等展示设置不重置炸板跟踪或提前发起后台查询', async () => {
+  const s = setup('always');
+  let current = limitQuote(11),
+    calls = 0;
+  s.stocks.overseas.symbols.hk = [];
+  s.stocks.provider.load = async () => {
+    calls++;
+    return { quotes: new Map([[current.symbol, current]]), errors: new Map() };
+  };
+  try {
+    const settings = s.h.api.workspace.getConfiguration('aShareTurnover');
+    s.stocks.config.symbols = ['sh600105', 'sh600519'];
+    await settings.update('stocks.symbols', [...s.stocks.config.symbols]);
+    s.c.setHidden(true);
+    await s.c.tick();
+    assert.equal(calls, 1);
+    assert.match(s.notices[0], /涨停/);
+    for (const [key, value] of [
+      ['stocks.enabled', false],
+      ['stocks.symbols', ['sh600519', 'sh600105']],
+      ['stocks.colorMode', 'custom'],
+      ['stocks.upColor', '#f14c4c'],
+      ['stocks.downColor', '#388a34'],
+      ['stocks.sortBy', 'percentDesc'],
+      ['stocks.trendDisplay', 'off'],
+      ['stocks.volumeComparison', false],
+      ['stocks.groups', []],
+      ['stocks.hkGroups', []],
+      ['stocks.usGroups', []],
+      ['stocks.statusBarSymbol', 'sh600105'],
+      ['stocks.statusBarRotation', 'all'],
+      ['stocks.statusBarRotationGroup', 'ungrouped'],
+      ['stocks.statusBarRotationIntervalSeconds', 1],
+      ['stocks.hkStatusBarMode', 'all'],
+      ['stocks.hkStatusBarSymbol', 'hk00700'],
+      ['stocks.hkStatusBarGroup', 'ungrouped'],
+      ['stocks.hkStatusBarIntervalSeconds', 1],
+      ['stocks.usStatusBarMode', 'group'],
+      ['stocks.usStatusBarSymbol', 'usAAPL'],
+      ['stocks.usStatusBarGroup', 'ungrouped'],
+      ['stocks.usStatusBarIntervalSeconds', 1]
+    ])
+      await settings.update(key, value);
+
+    s.setNow('2026-11-04T10:30:01+08:00');
+    await s.c.tick();
+    assert.equal(calls, 1);
+    current = limitQuote(10.99, 10);
+    s.setNow('2026-11-04T10:30:10+08:00');
+    await s.c.tick();
+    assert.equal(calls, 2);
+    assert.match(s.notices[1], /涨停炸板/);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('侧栏拖拽只调整自选顺序时，涨停后仍能正确识别炸板', async () => {
+  const h = harness({ 'aShareTurnover.stocks.symbols': ['sh600105', 'sh600519'] });
+  const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
+  const { StockAlerts } = h.load('../dist/features/watchlist/alerts.js');
+  let now = new Date('2026-11-04T10:30:00+08:00'),
+    requests = 0;
+  const notices = [];
+  h.api.window.showWarningMessage = async (message) => {
+    notices.push(message);
+  };
+  const stocks = new WatchlistController(h.context, {
+    now: () => now,
+    provider: {
+      load: async () => {
+        requests++;
+        return { quotes: new Map(), errors: new Map() };
+      }
+    }
+  });
+  const alerts = new StockAlerts(h.context, stocks, { now: () => now });
+  try {
+    alerts.check([limitQuote(11)], 'a');
+    assert.match(notices[0], /涨停/);
+    await stocks.grouping.moveNow(['sh600105'], 'ungrouped', 'sh600519');
+    assert.deepEqual(stocks.config.symbols, ['sh600519', 'sh600105']);
+    now = new Date('2026-11-04T10:30:10+08:00');
+    alerts.check([limitQuote(10.99, 10)], 'a');
+    assert.match(notices[1], /涨停炸板/);
+    assert.equal(requests, 0);
+  } finally {
+    alerts.dispose();
+    stocks.dispose();
+  }
+});
+
+test('监测配置、休市日期和自选成员变化仍会中断在途提醒请求', async () => {
+  for (const [key, value] of [
+    ['stockAlerts.mode', 'never'],
+    ['stockAlerts.limitEvents', false],
+    ['additionalClosedDates', ['2026-11-04']],
+    ['stocks.symbols', []],
+    ['stocks.hkSymbols', []],
+    ['stocks.usSymbols', ['usAAPL']]
+  ]) {
+    const s = setup('always');
+    let finish, requestSignal;
+    s.stocks.provider.load = async (_symbols, signal) => {
+      requestSignal = signal;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    };
+    try {
+      s.c.setHidden(true);
+      const pending = s.c.tick();
+      assert.equal(requestSignal.aborted, false, key);
+      await s.h.api.workspace.getConfiguration('aShareTurnover').update(key, value);
+      assert.equal(requestSignal.aborted, true, key);
+      finish({ quotes: new Map([[s.q.symbol, s.q]]), errors: new Map() });
+      await pending;
+      assert.equal(s.notices.length, 0, key);
+    } finally {
+      s.c.dispose();
+    }
+  }
+});
+
 test('严格超过7%才提醒，当天同方向去重且重启保留；反向和次日可再次提醒', async () => {
   const { h, c, notices, stocks, q, StockAlerts, setNow } = setup();
   try {

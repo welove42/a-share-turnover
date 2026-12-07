@@ -202,7 +202,7 @@ test('隐藏时五个栏目清除行情标题、描述和错误，恢复后回�
     controller.dispose();
   }
 });
-test('自选禁用时，隐藏视图仍提供调试入口，旧股票节点不会泄露行情', () => {
+test('旧总开关关闭时，老板键仍隐藏行情并在恢复后显示自选', () => {
   const h = harness({ 'aShareTurnover.stocks.enabled': false }),
     { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
   const stocks = new WatchlistController(h.context);
@@ -212,7 +212,9 @@ test('自选禁用时，隐藏视图仍提供调试入口，旧股票节点不�
   assert.equal(stocks.getTreeItem({ kind: 'stock', symbol: 'sh600519' }).label, '');
   // showCollapseAll 是创建选项，VS Code 不支持运行时修改；验证隐藏后的实际内容。
   stocks.setHidden(false);
-  assert.deepEqual(stocks.getChildren(), []);
+  assert.deepEqual(stocks.getChildren().map((item) => item.kind), ['group', 'overseasGroup', 'overseasGroup']);
+  assert.equal(stocks.status.visible, true);
+  assert.equal(h.values.get('aShareTurnover.stocks.enabled'), false);
   stocks.dispose();
 });
 test('隐藏和恢复只更新视图上下文，不拦截点击或强行切换侧栏', async () => {

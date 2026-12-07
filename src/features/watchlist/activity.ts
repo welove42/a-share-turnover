@@ -59,7 +59,6 @@ export class StockActivity implements vscode.Disposable {
     return (
       !this.disposed &&
       !hidden &&
-      this.owner.config.enabled &&
       vscode.workspace.getConfiguration('aShareTurnover').get<string>('stockAlerts.mode', 'whenVisible') !== 'never'
     );
   }

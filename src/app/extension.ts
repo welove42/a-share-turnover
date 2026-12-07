@@ -32,7 +32,7 @@ async function activate(context) {
   const stocks = new WatchlistController(context, { log: (message) => controller.log(message) });
   controller.riskSource = () => {
     const quote = stocks.quotes.get('sh000001');
-    return quote ? { ...quote, stale: !stocks.config.enabled || stocks.paused || stocks.stale('sh000001') } : null;
+    return quote ? { ...quote, stale: stocks.paused || stocks.stale('sh000001') } : null;
   };
   const news = new NewsController(context, { log: (message) => controller.log(message) });
   const interests = new InterestStore(context.globalState, () =>
@@ -212,6 +212,7 @@ async function activate(context) {
     bind('welove42.aShareTurnover.overseas.remove', (element) => stocks.overseas.remove(element)),
     bind('welove42.aShareTurnover.overseas.open', (element) => stocks.overseas.open(element)),
     bind('welove42.aShareTurnover.overseas.selectSession', () => stocks.overseas.chooseUsSession()),
+    bind('welove42.aShareTurnover.overseas.selectStatus', (market) => stocks.overseas.selectStatus(market)),
     bind('welove42.aShareTurnover.stocks.selectStatus', (element) => stocks.selectStatus(element)),
     bind('welove42.aShareTurnover.stocks.sort', () => stocks.sort()),
     bind('welove42.aShareTurnover.stocks.clearAllActivity', () => stocks.activity.clearAll()),

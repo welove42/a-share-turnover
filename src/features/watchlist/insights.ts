@@ -65,7 +65,6 @@ export class StockListInsights implements vscode.Disposable {
     return (
       !this.disposed &&
       !(this.owner.hidden ?? this.owner.context.globalState.get('bossKeyHidden', false)) &&
-      this.owner.config.enabled &&
       (this.owner.config.trendDisplay === 'text' || this.owner.config.volumeComparison)
     );
   }

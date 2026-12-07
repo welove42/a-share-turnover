@@ -1,10 +1,15 @@
 import * as vscode from 'vscode';
 import { stockSession, timeToMinute } from '../turnover/market';
 import { localClock, parseOverseasQuotes } from './overseas/controller';
+import { normalizeOverseas } from './overseas/symbols';
+import { normalizeSymbols } from './quotes';
 import { LimitAlertTracker, LIMIT_EVENT_LABELS } from './limit-alerts';
 const KEY = 'stockAlertDays';
+const MEMBERSHIP_KEYS = ['stocks.symbols', 'stocks.hkSymbols', 'stocks.usSymbols'];
+type AlertMembership = { a: string[]; hk: string[]; us: string[] };
 class StockAlerts {
   private readonly limits = new LimitAlertTracker();
+  private membership: AlertMembership;
   declare context: any;
   declare stocks: any;
   declare now: () => Date;
@@ -26,13 +31,46 @@ class StockAlerts {
     const saved = context.globalState.get(KEY, {});
     this.sent = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved } : {};
     this.write = Promise.resolve();
+    this.membership = this.readMembership();
     this.listener = vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('aShareTurnover.stockAlerts') || e.affectsConfiguration('aShareTurnover.stocks')) {
+      if (
+        e.affectsConfiguration('aShareTurnover.stockAlerts') ||
+        e.affectsConfiguration('aShareTurnover.additionalClosedDates')
+      ) {
         this.abort?.abort();
         this.last = -Infinity;
         this.limits.clear();
       }
+      if (MEMBERSHIP_KEYS.some((key) => e.affectsConfiguration(`aShareTurnover.${key}`))) this.reconcileMembership();
     });
+  }
+  private readMembership(): AlertMembership {
+    const config = vscode.workspace.getConfiguration('aShareTurnover');
+    const read = (key: string, fallback: string[]) =>
+      this.stocks.settings ? this.stocks.settings.get(key, fallback) : config.get(key, fallback);
+    let a: string[] = [];
+    try {
+      a = normalizeSymbols(read('stocks.symbols', this.stocks.config.symbols || [])).sort();
+    } catch {}
+    const overseas = (market: 'hk' | 'us') => {
+      try {
+        const raw = read(`stocks.${market}Symbols`, this.stocks.overseas.symbols[market] || []);
+        if (!Array.isArray(raw) || raw.length > 100) return [];
+        return [...new Set<string>(raw.map((value) => normalizeOverseas(value, market)))].sort();
+      } catch {
+        return [];
+      }
+    };
+    return { a, hk: overseas('hk'), us: overseas('us') };
+  }
+  private reconcileMembership() {
+    const next = this.readMembership();
+    if (['a', 'hk', 'us'].every((market) => JSON.stringify(this.membership[market]) === JSON.stringify(next[market])))
+      return;
+    for (const symbol of this.membership.a) if (!next.a.includes(symbol)) this.limits.clear(symbol);
+    this.membership = next;
+    this.abort?.abort();
+    this.last = -Infinity;
   }
   mode() {
     return vscode.workspace.getConfiguration('aShareTurnover').get('stockAlerts.mode', 'whenVisible');
@@ -41,7 +79,6 @@ class StockAlerts {
     const mode = this.mode();
     return (
       !this.disposed &&
-      this.stocks.config.enabled &&
       !this.stocks.paused &&
       (mode === 'always' || (mode === 'whenVisible' && !this.hidden))
     );
@@ -67,6 +104,7 @@ class StockAlerts {
     }
   }
   check(quotes, market) {
+    this.reconcileMembership();
     if (!this.allowed()) {
       this.limits.clear();
       return;
@@ -131,6 +169,7 @@ class StockAlerts {
     this.timer = setInterval(() => void this.tick(), 1000);
   }
   async tick() {
+    this.reconcileMembership();
     if (!this.allowed()) {
       this.limits.clear();
       return;

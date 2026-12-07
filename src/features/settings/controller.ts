@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { normalizeDate } from '../turnover/market';
 import { endpoint, modelName } from '../ai/client';
 import { COLOR_KEYS, HEX_COLOR } from '../watchlist/colors';
+import { normalizeOverseas } from '../watchlist/overseas/symbols';
 import * as manifest from '../../../package.json';
 const properties = manifest.contributes.configuration.properties;
 const GROUPS = [
@@ -27,7 +28,6 @@ const GROUPS = [
     id: 'stocks',
     title: '自选与图表',
     keys: [
-      'stocks.enabled',
       'stocks.colorMode',
       'stocks.upColor',
       'stocks.downColor',
@@ -41,6 +41,14 @@ const GROUPS = [
       'stocks.statusBarRotation',
       'stocks.statusBarRotationGroup',
       'stocks.statusBarRotationIntervalSeconds',
+      'stocks.hkStatusBarMode',
+      'stocks.hkStatusBarSymbol',
+      'stocks.hkStatusBarGroup',
+      'stocks.hkStatusBarIntervalSeconds',
+      'stocks.usStatusBarMode',
+      'stocks.usStatusBarSymbol',
+      'stocks.usStatusBarGroup',
+      'stocks.usStatusBarIntervalSeconds',
       'stocks.sortBy',
       'stocks.trendDisplay',
       'stocks.volumeComparison',
@@ -115,7 +123,6 @@ const LABELS = {
   'temperature.enabled': '显示市场温度 / 涨跌家数',
   'temperature.statusBarMode': '底部显示内容',
   'temperature.colorize': '温度使用颜色区分',
-  'stocks.enabled': '启用自选行情',
   'stocks.symbols': 'A 股自选',
   'stocks.hkSymbols': '港股自选',
   'stocks.usSymbols': '美股自选',
@@ -123,6 +130,14 @@ const LABELS = {
   'stocks.statusBarRotation': '底部 A 股行情轮播',
   'stocks.statusBarRotationGroup': '轮播分组',
   'stocks.statusBarRotationIntervalSeconds': '轮播间隔（秒）',
+  'stocks.hkStatusBarMode': '底部港股行情',
+  'stocks.hkStatusBarSymbol': '港股固定显示',
+  'stocks.hkStatusBarGroup': '港股轮播分组',
+  'stocks.hkStatusBarIntervalSeconds': '港股轮播间隔（秒）',
+  'stocks.usStatusBarMode': '底部美股行情',
+  'stocks.usStatusBarSymbol': '美股固定显示',
+  'stocks.usStatusBarGroup': '美股轮播分组',
+  'stocks.usStatusBarIntervalSeconds': '美股轮播间隔（秒）',
   'stocks.sortBy': '自选排序',
   'stocks.trendDisplay': '列表趋势',
   'stocks.volumeComparison': '列表七日均量对比',
@@ -149,8 +164,7 @@ const LABELS = {
 const HELP = {
   'funds.estimateEnabled':
     '有有效估值时自动显示估算涨跌和持仓收益；正式净值公布后切回。每60秒检查，缺失或过期时显示正式净值。部分主动基金、货币基金没有估值；估算不等于实际收益。',
-  'stocks.colorMode':
-    '统一调整 A 股、港股、美股列表的涨跌箭头，以及底部股票行情。跟随主题时不使用红绿区分，保留箭头和涨跌数字。',
+  'stocks.colorMode': '统一调整 A 股、港股、美股列表的涨跌箭头、底部股票行情和成交额方向色。跟随主题时使用默认颜色。',
   'stocks.upColor': '点击色块选色，或输入六位 HEX 颜色。修改后立即生效。',
   'stocks.downColor': '可与上涨使用相同颜色，选中个股后仍保留自定义颜色。',
   'ai.baseUrl':
@@ -161,40 +175,48 @@ const HELP = {
   'turnoverAlerts.percent':
     '默认 20，严格超过才触发。弹窗和变色使用状态栏所选比较口径，默认对比上一交易日同刻；选择昨日全天时，盘中累计额通常偏低。',
   'turnoverAlerts.colorize':
-    '状态栏成交额一栏超过阈值后放量红色、缩量绿色；回到阈值内恢复常规颜色设置。此项可独立于弹窗开关使用。',
+    '状态栏成交额一栏超过阈值后，放量使用自选上涨色，缩量使用自选下跌色；回到阈值内恢复常规颜色设置。此项可独立于弹窗开关使用。',
   'stockAlerts.mode':
-    'A股、港股和美股涨跌超过7%时提醒；下方可启用A股涨跌停事件。每只股票每类每天最多一次。“一直提醒”在老板键开启时仍弹窗；关闭自选行情或暂停时不监测。',
+    'A股、港股和美股涨跌超过7%时提醒；下方可启用A股涨跌停事件。每只股票每类每天最多一次。“一直提醒”在老板键开启时仍弹窗；暂停自选行情时不监测。',
   'stockAlerts.limitEvents':
     '仅A股个股：涨停、跌停、涨停炸板、跌停炸板。按当日实际限价判断；开板须先观测到涨跌停，再离开限价。每类每天最多一次，重启不重复；关闭不影响7%提醒。',
   enabled: '底部显示沪深 A 股成交额。市场温度和风险提示需要此项。',
   comparisonMode: '昨日指上一个交易日。',
   showDifferenceAmount: '在百分比后显示增加或减少了多少亿元。',
-  colorMode: '选择常规颜色；开启超过阈值变色后，优先使用提醒颜色。',
+  colorMode: '选择常规颜色；按放缩量区分时遵循自选配色。开启超过阈值变色后，优先使用提醒颜色。',
   'sectors.enabled': '显示所选涨跌榜第一名，悬停看前十；点击底部板块行情可直接切换榜单。',
   'sectors.category': '选择行业或概念板块排行。',
   'sectors.direction': '涨幅榜从高到低，跌幅榜从低到高。切换后立即更新并记住选择。',
   'temperature.enabled': '查看市场冷热和当天走势，需要开启成交额。',
   'temperature.statusBarMode': '选择显示温度或沪深涨跌家数；也可在市场温度详情页直接切换，自动记住选择。',
   'temperature.colorize': '偏热用红色，偏冷用蓝色。',
-  'stocks.enabled': '启用侧栏自选和底部股票行情。',
   'stocks.statusBarSymbol': '可选择上证指数或已添加的 A 股自选。',
   'stocks.statusBarRotation':
     '可轮播全部 A 股自选或指定分组；关闭时显示手动选择的股票或指数。轮播复用现有行情，不增加请求。',
   'stocks.statusBarRotationGroup': '选择一个 A 股分组，包含未分组；分组为空时保留原底部行情。',
   'stocks.statusBarRotationIntervalSeconds': '每隔指定秒数切换一只 A 股自选，支持 1–300 秒。',
+  'stocks.hkStatusBarMode': '港股使用独立状态栏，可固定自选或轮播全部自选、指定分组；复用已有行情，不增加请求。',
+  'stocks.hkStatusBarSymbol': '选择港股自选；自动选择会显示第一只自选。',
+  'stocks.hkStatusBarGroup': '选择港股分组，包含未分组；分组为空时显示固定选择。',
+  'stocks.hkStatusBarIntervalSeconds': '每隔指定秒数切换一只港股自选，支持 1–300 秒。',
+  'stocks.usStatusBarMode': '美股使用独立状态栏，可固定自选或轮播全部自选、指定分组；复用已有行情，不增加请求。',
+  'stocks.usStatusBarSymbol': '选择美股自选；自动选择会显示第一只自选。',
+  'stocks.usStatusBarGroup': '选择美股分组，包含未分组；分组为空时显示固定选择。',
+  'stocks.usStatusBarIntervalSeconds': '每隔指定秒数切换一只美股自选，支持 1–300 秒。',
   'stocks.sortBy': '选择手动顺序时，可在侧栏拖动个股排序。',
   'stocks.trendDisplay': '在行尾显示基于5日、10日均线的短线趋势，可关闭；保留原生列表交互。',
   'stocks.volumeComparison':
     '对比前7个完整交易日均量：超过1.2倍放量，低于0.8倍缩量。A股、港股盘中按交易进度预估，收盘按实际量；美股盘中仅显示累计比例。',
   'charts.defaultMode': '下次新打开详情标签时使用；已经打开的标签保留当前图表。',
-  'charts.commentsEnabled': '个股展示多平台短评，板块展示所选板块讨论区的短评。跳过长帖和带图帖，两个页面共用这个开关。',
+  'charts.commentsEnabled':
+    '个股展示多平台短评，板块展示所选板块讨论区的短评。跳过长帖和带图帖，两个页面共用这个开关。',
   'globalIndices.enabled': '启用全球指数栏目。',
   'funds.enabled': '启用净值和持仓收益栏目。',
   'commodities.enabled': '查看黄金、原油、铜银等全球商品参考行情。',
   'futures.enabled': '独立查看期货，点击添加可搜索国内主连、月份合约及海外期货；支持刷新和暂停。',
   'news.highlightTitles': '默认开启，标题高亮加粗；关闭后恢复普通输出样式。切换立即生效。',
   'news.refreshIntervalSeconds': '10–300 秒；休市期间也会更新。',
-  'risk.enabled': '需同时开启成交额和自选行情。放缩量与上证跌幅同时达到阈值时提示。',
+  'risk.enabled': '需要启用成交额并获取有效的上证指数行情。自选行情暂停时不提示；放缩量与上证跌幅同时达到阈值时提示。',
   'risk.volumePercent': '例如 30，表示成交额比昨日同刻增加或减少至少 30%。',
   'risk.dropPercent': '例如 1.5，表示上证指数下跌至少 1.5%。',
   'reminders.enabled': '在底部显示最近事件，点击看日历。',
@@ -205,7 +227,7 @@ const HELP = {
 const OPTIONS = {
   'stocks.colorMode': ['红涨绿跌', '跟随主题', '自定义'],
   comparisonMode: ['昨日同一时刻', '昨日全天'],
-  colorMode: ['默认颜色', '放量红色 / 缩量绿色'],
+  colorMode: ['默认颜色', '按放缩量使用自选配色'],
   'charts.defaultMode': [
     '内置分时',
     '内置五日分时',
@@ -244,8 +266,19 @@ const LISTS = new Set([
   'commodities.symbols',
   'futures.symbols'
 ]);
-const GROUP_KEYS = new Set(['stocks.groups', 'stocks.hkGroups', 'stocks.usGroups']);
+const GROUP_MARKETS = { 'stocks.groups': 'a', 'stocks.hkGroups': 'hk', 'stocks.usGroups': 'us' };
+const GROUP_KEYS = new Set(Object.keys(GROUP_MARKETS));
 const STOCK_MARKETS = { 'stocks.symbols': 'a', 'stocks.hkSymbols': 'hk', 'stocks.usSymbols': 'us' };
+const STATUS_GROUP_MARKETS = {
+  'stocks.statusBarRotationGroup': 'a',
+  'stocks.hkStatusBarGroup': 'hk',
+  'stocks.usStatusBarGroup': 'us'
+};
+const STATUS_SYMBOL_MARKETS = { 'stocks.hkStatusBarSymbol': 'hk', 'stocks.usStatusBarSymbol': 'us' };
+const STATUS_INTERVAL_MARKETS = {
+  'stocks.hkStatusBarIntervalSeconds': 'hk',
+  'stocks.usStatusBarIntervalSeconds': 'us'
+};
 function schema(key) {
   return properties['aShareTurnover.' + key];
 }
@@ -291,10 +324,15 @@ function validate(key, value, read = (_key: string): any => undefined) {
   }
   if (key === 'stocks.statusBarSymbol' && value !== 'sh000001' && !read('stocks.symbols').includes(value))
     throw new Error('请先添加这只自选股');
-  if (key === 'stocks.statusBarRotationGroup' && value !== 'ungrouped') {
-    const groups = read('stocks.groups');
+  const groupMarket = STATUS_GROUP_MARKETS[key];
+  if (groupMarket && value !== 'ungrouped') {
+    const groups = read(groupMarket === 'a' ? 'stocks.groups' : `stocks.${groupMarket}Groups`);
     if (!Array.isArray(groups) || !groups.some((group) => group?.id === value))
-      throw new Error('分组已不存在，请选择现有 A 股分组');
+      throw new Error(`分组已不存在，请选择现有${{ a: ' A 股', hk: '港股', us: '美股' }[groupMarket]}分组`);
+  }
+  const symbolMarket = STATUS_SYMBOL_MARKETS[key];
+  if (symbolMarket && value && !read(`stocks.${symbolMarket}Symbols`).includes(value)) {
+    throw new Error(`请先添加这只${symbolMarket === 'hk' ? '港股' : '美股'}自选`);
   }
   return value;
 }
@@ -310,7 +348,7 @@ interface SettingField {
   max?: number;
   value?: unknown;
   workspace?: boolean;
-  visibleWhen?: { key: string; value: string };
+  visibleWhen?: { key: string; value: string | string[] };
   stockGroups?: unknown;
   addLabel?: string;
   canEdit?: boolean;
@@ -370,6 +408,8 @@ class SettingsController {
     });
     void this.ai?.ready?.then(() => this.publish());
     this.listListeners = sources.map((source) => source.onDidChangeTreeData(() => this.publish()));
+    if (this.stocks?.onDidChangeSettings)
+      this.listListeners.push(this.stocks.onDidChangeSettings(() => this.publish()));
   }
   read(key) {
     if (LISTS.has(key) && this.lists[key]) return this.lists[key].ids();
@@ -379,7 +419,7 @@ class SettingsController {
     }
     const config = vscode.workspace.getConfiguration('aShareTurnover');
     if (key.startsWith('ai.') && config.inspect) return config.inspect(key)?.globalValue ?? schema(key).default;
-    return key.startsWith('stocks.') && key !== 'stocks.enabled' && this.stocks
+    return key.startsWith('stocks.') && this.stocks
       ? this.stocks.settings.get(key, schema(key).default)
       : config.get(key, schema(key).default);
   }
@@ -397,15 +437,42 @@ class SettingsController {
           const s = schema(key),
             c = vscode.workspace.getConfiguration('aShareTurnover').inspect?.(key);
           const grouping = Object.hasOwn(STOCK_MARKETS, key) && this.stocks?.groupingFor?.(STOCK_MARKETS[key]);
-          const rotationOptions =
-            key === 'stocks.statusBarRotationGroup'
-              ? (this.stocks?.groupingFor?.('a')?.buckets() || [
-                  { id: 'ungrouped', name: '未分组', symbols: [] }
-                ]).map((group) => ({ value: group.id, label: `${group.name}（${group.symbols.length} 只）` }))
-              : [];
-          const rotationGroupValue = key === 'stocks.statusBarRotationGroup' ? this.read(key) : '';
+          const groupMarket = STATUS_GROUP_MARKETS[key];
+          const symbolMarket = STATUS_SYMBOL_MARKETS[key];
+          const intervalMarket = STATUS_INTERVAL_MARKETS[key];
+          const rotationOptions = groupMarket
+            ? (
+                this.stocks?.groupingFor?.(groupMarket)?.buckets() || [{ id: 'ungrouped', name: '未分组', symbols: [] }]
+              ).map((group) => ({ value: group.id, label: `${group.name}（${group.symbols.length} 只）` }))
+            : [];
+          const rotationGroupValue = groupMarket ? this.read(key) : '';
           if (rotationGroupValue && !rotationOptions.some((option) => option.value === rotationGroupValue))
             rotationOptions.push({ value: rotationGroupValue, label: '分组已删除，请重新选择' });
+          const fixedOptions: { value: string; label: string }[] = symbolMarket
+            ? [
+                { value: '', label: '自动选择第一只自选' },
+                ...(Array.isArray(this.stocks?.overseas?.symbols[symbolMarket])
+                  ? this.stocks.overseas.symbols[symbolMarket]
+                  : Array.isArray(this.read(`stocks.${symbolMarket}Symbols`))
+                    ? this.read(`stocks.${symbolMarket}Symbols`)
+                    : []
+                ).map((value) => ({
+                  value,
+                  label: `${this.lists[`stocks.${symbolMarket}Symbols`]?.name(value) || this.stocks?.overseas?.quotes.get(value)?.name || '名称待获取'} · ${value}`
+                }))
+              ]
+            : [];
+          let fixedValue = symbolMarket ? this.read(key) : '';
+          if (symbolMarket && fixedValue) {
+            try {
+              const normalized = normalizeOverseas(fixedValue, symbolMarket);
+              if (fixedOptions.some((option) => option.value === normalized)) fixedValue = normalized;
+            } catch {
+              // 保留无效值及其提示，方便用户更正。
+            }
+          }
+          if (fixedValue && !fixedOptions.some((option) => option.value === fixedValue))
+            fixedOptions.push({ value: fixedValue, label: `${fixedValue}（已不在自选，请重新选择）` });
           const options =
             key === 'stocks.statusBarSymbol'
               ? [...new Set(['sh000001', ...this.read('stocks.symbols')])].map((value) => ({
@@ -415,12 +482,14 @@ class SettingsController {
                       ? '上证指数'
                       : `${this.lists['stocks.symbols']?.name(value) || this.stocks?.quotes.get(value)?.name || '名称待获取'} · ${value}`
                 }))
-              : key === 'stocks.statusBarRotationGroup'
+              : groupMarket
                 ? rotationOptions
-                : (s.enum || s.items?.enum || []).map((value, i) => ({
-                    value,
-                    label: OPTIONS[key]?.[i] || (s.enumDescriptions || s.items?.enumDescriptions)?.[i] || value
-                  }));
+                : symbolMarket
+                  ? fixedOptions
+                  : (s.enum || s.items?.enum || []).map((value, i) => ({
+                      value,
+                      label: OPTIONS[key]?.[i] || (s.enumDescriptions || s.items?.enumDescriptions)?.[i] || value
+                    }));
           const isColor = COLOR_KEYS.has(key) && key !== 'stocks.colorMode';
           return {
             key,
@@ -440,13 +509,20 @@ class SettingsController {
             options,
             min: s.minimum,
             max: s.maximum,
-            value: this.read(key),
+            value: symbolMarket ? fixedValue : this.read(key),
             workspace: c?.workspaceValue !== undefined,
             visibleWhen: isColor
               ? { key: 'stocks.colorMode', value: 'custom' }
-              : key === 'stocks.statusBarRotationGroup'
-                ? { key: 'stocks.statusBarRotation', value: 'group' }
-                : undefined,
+              : groupMarket
+                ? {
+                    key: groupMarket === 'a' ? 'stocks.statusBarRotation' : `stocks.${groupMarket}StatusBarMode`,
+                    value: 'group'
+                  }
+                : symbolMarket
+                  ? { key: `stocks.${symbolMarket}StatusBarMode`, value: 'fixed' }
+                  : intervalMarket
+                    ? { key: `stocks.${intervalMarket}StatusBarMode`, value: ['all', 'group'] }
+                    : undefined,
             ...(LISTS.has(key)
               ? {
                   addLabel: ADD_LABELS[key],
@@ -701,10 +777,14 @@ class SettingsController {
               const value = validate(
                 message.key,
                 message.type === 'reset' ? schema(message.key)?.default : message.value,
-                (key) => (key === 'stocks.groups' && this.stocks ? this.stocks.groupingFor('a').groups : this.read(key))
+                (key) =>
+                  Object.hasOwn(GROUP_MARKETS, key) && this.stocks
+                    ? this.stocks.groupingFor(GROUP_MARKETS[key]).groups
+                    : ['stocks.hkSymbols', 'stocks.usSymbols'].includes(key) && this.stocks
+                      ? this.stocks.overseas.symbols[STOCK_MARKETS[key]]
+                      : this.read(key)
               );
-              if (message.key.startsWith('stocks.') && message.key !== 'stocks.enabled' && this.stocks)
-                await this.stocks.updateSetting(message.key, value);
+              if (message.key.startsWith('stocks.') && this.stocks) await this.stocks.updateSetting(message.key, value);
               else {
                 const c = vscode.workspace.getConfiguration('aShareTurnover');
                 const target =

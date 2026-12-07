@@ -179,7 +179,7 @@ test('手动选择范围内外的代码立即可见一个间隔，关闭轮播�
   }
 });
 
-test('暂停、隐藏、禁用及系统时间回拨时轮播保持可控', async () => {
+test('暂停、隐藏、旧总开关和系统时间回拨时轮播保持可控', async () => {
   const h = setup({
     'aShareTurnover.stocks.symbols': [A, B],
     'aShareTurnover.stocks.statusBarRotation': 'all'
@@ -218,15 +218,16 @@ test('暂停、隐藏、禁用及系统时间回拨时轮播保持可控', async
     await h.api.workspace.getConfiguration('aShareTurnover').update('stocks.enabled', false);
     h.setNow('2026-10-26T15:30:30+08:00');
     await h.c.tick();
-    assert.equal(h.c.status.visible, false);
+    assert.equal(h.c.status.visible, true);
+    assert.equal(h.c.displayedStatusSymbol(), A);
     await h.api.workspace.getConfiguration('aShareTurnover').update('stocks.enabled', true);
-    assert.equal(h.c.displayedStatusSymbol(), B);
+    assert.equal(h.c.displayedStatusSymbol(), A);
     h.setNow('2026-10-26T15:30:34+08:00');
     await h.c.tick();
-    assert.equal(h.c.displayedStatusSymbol(), B);
+    assert.equal(h.c.displayedStatusSymbol(), A);
     h.setNow('2026-10-26T15:30:35+08:00');
     await h.c.tick();
-    assert.equal(h.c.displayedStatusSymbol(), A);
+    assert.equal(h.c.displayedStatusSymbol(), B);
     assert.equal(h.calls.length, 0);
   } finally {
     h.c.dispose();

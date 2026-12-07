@@ -149,6 +149,11 @@
         "title": "港美股：在浏览器查看行情"
       },
       {
+        "command": "welove42.aShareTurnover.overseas.selectStatus",
+        "title": "港美股：固定到底部状态栏",
+        "icon": "$(pin)"
+      },
+      {
         "command": "welove42.aShareTurnover.stocks.remove",
         "title": "A股自选股：删除自选股",
         "icon": "$(trash)"
@@ -435,7 +440,7 @@
           ],
           "default": "whenVisible",
           "scope": "application",
-          "description": "控制自选股异常波动弹窗。A股、港股、美股涨跌超过7%时提醒；A股个股还可提醒涨停、跌停及炸板。每只股票每类事件当天最多提醒一次，重启不重复。一直提醒模式在老板键开启时仍监测；关闭自选行情或暂停刷新时停止监测。"
+          "description": "控制自选股异常波动弹窗。A股、港股、美股涨跌超过7%时提醒；A股个股还可提醒涨停、跌停及炸板。每只股票每类事件当天最多提醒一次，重启不重复。一直提醒模式在老板键开启时仍监测；暂停自选行情时停止监测。"
         },
         "aShareTurnover.stockAlerts.limitEvents": {
           "type": "boolean",
@@ -479,9 +484,9 @@
           "scope": "application",
           "enumDescriptions": [
             "使用默认状态栏颜色。",
-            "放量红色，缩量绿色。"
+            "放量使用自选上涨色，缩量使用自选下跌色。"
           ],
-          "description": "成交额常规颜色；开启超过阈值变色后，达到变色条件时优先使用提醒颜色。"
+          "description": "成交额常规颜色；放量和缩量颜色遵循自选配色。开启超过阈值变色后，达到变色条件时优先使用提醒颜色。"
         },
         "aShareTurnover.additionalClosedDates": {
           "type": "array",
@@ -541,12 +546,6 @@
           },
           "description": "选择需要显示和提醒的大事类型，删除数组中的类型即可关闭。"
         },
-        "aShareTurnover.stocks.enabled": {
-          "type": "boolean",
-          "default": true,
-          "scope": "application",
-          "description": "显示自选股侧栏及底部指数/个股行情，与原成交额状态栏独立。"
-        },
         "aShareTurnover.stocks.colorMode": {
           "type": "string",
           "default": "redUpGreenDown",
@@ -561,7 +560,7 @@
             "跟随主题（不区分涨跌颜色）",
             "自定义上涨和下跌颜色"
           ],
-          "description": "自选股列表箭头和底部股票行情的配色，适用于 A 股、港股和美股自选。"
+          "description": "自选股列表箭头、底部股票行情和成交额方向色的配色，适用于 A 股、港股和美股自选。"
         },
         "aShareTurnover.stocks.upColor": {
           "type": "string",
@@ -625,6 +624,82 @@
           "maximum": 300,
           "scope": "application",
           "description": "底部 A 股行情轮播间隔，单位为秒。只切换现有行情，不增加网络请求。"
+        },
+        "aShareTurnover.stocks.hkStatusBarMode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "fixed",
+            "all",
+            "group"
+          ],
+          "enumDescriptions": [
+            "隐藏港股行情",
+            "固定显示一只港股",
+            "轮播全部港股自选",
+            "轮播指定港股分组"
+          ],
+          "default": "off",
+          "scope": "application",
+          "description": "独立显示港股行情；可固定一只自选，或轮播全部港股自选及指定分组。切换复用现有行情，不增加请求。"
+        },
+        "aShareTurnover.stocks.hkStatusBarSymbol": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "港股底部固定显示的自选代码；留空时自动选择第一只港股自选，可在插件设置页选择。"
+        },
+        "aShareTurnover.stocks.hkStatusBarGroup": {
+          "type": "string",
+          "default": "ungrouped",
+          "scope": "application",
+          "description": "选择底部轮播的港股分组；可在插件设置页选择，ungrouped 表示未分组。"
+        },
+        "aShareTurnover.stocks.hkStatusBarIntervalSeconds": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 300,
+          "scope": "application",
+          "description": "底部港股行情轮播间隔，单位为秒。"
+        },
+        "aShareTurnover.stocks.usStatusBarMode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "fixed",
+            "all",
+            "group"
+          ],
+          "enumDescriptions": [
+            "隐藏美股行情",
+            "固定显示一只美股",
+            "轮播全部美股自选",
+            "轮播指定美股分组"
+          ],
+          "default": "off",
+          "scope": "application",
+          "description": "独立显示美股行情；可固定一只自选，或轮播全部美股自选及指定分组。切换复用现有行情，不增加请求。"
+        },
+        "aShareTurnover.stocks.usStatusBarSymbol": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "美股底部固定显示的自选代码；留空时自动选择第一只美股自选，可在插件设置页选择。"
+        },
+        "aShareTurnover.stocks.usStatusBarGroup": {
+          "type": "string",
+          "default": "ungrouped",
+          "scope": "application",
+          "description": "选择底部轮播的美股分组；可在插件设置页选择，ungrouped 表示未分组。"
+        },
+        "aShareTurnover.stocks.usStatusBarIntervalSeconds": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 300,
+          "scope": "application",
+          "description": "底部美股行情轮播间隔，单位为秒。"
         },
         "aShareTurnover.stocks.hkSymbols": {
           "type": "array",
@@ -836,7 +911,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "状态栏显示基于沪深成交额较昨同刻与上证指数跌幅的风险提示；依赖成交额及自选股行情模块。"
+          "description": "状态栏显示基于沪深成交额较昨同刻与上证指数跌幅的风险提示；需要启用成交额并获取有效的上证指数行情，暂停自选行情时不提示。"
         },
         "aShareTurnover.risk.volumePercent": {
           "type": "number",
@@ -1008,7 +1083,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "description": "超过阈值时状态栏成交额一栏放量红色、缩量绿色；回到阈值内恢复常规颜色设置。独立于弹窗开关。"
+          "description": "超过阈值时状态栏成交额一栏放量使用自选上涨色、缩量使用自选下跌色；回到阈值内恢复常规颜色设置。独立于弹窗开关。"
         },
         "aShareTurnover.ai.semanticMemory": {
           "type": "boolean",
@@ -1147,12 +1222,7 @@
       {
         "view": "welove42.aShareTurnover.marketWatch",
         "contents": "输入中文名、拼音或股票代码搜索添加自选股。\n[搜索并添加自选股](command:welove42.aShareTurnover.stocks.add)\n点击个股查看东方财富详细行情及分时 / 日K图。\n[财经新闻（底部输出面板）](command:welove42.aShareTurnover.news.show)\n底部默认显示上证指数，点击可切换。",
-        "when": "!aShareTurnover.hidden && config.aShareTurnover.stocks.enabled"
-      },
-      {
-        "view": "welove42.aShareTurnover.marketWatch",
-        "contents": "自选行情已禁用，请在用户设置中开启 aShareTurnover.stocks.enabled。",
-        "when": "!aShareTurnover.hidden && !config.aShareTurnover.stocks.enabled"
+        "when": "!aShareTurnover.hidden"
       },
       {
         "view": "welove42.aShareTurnover.funds",
@@ -1189,7 +1259,7 @@
         },
         {
           "command": "welove42.aShareTurnover.stocks.clearAllActivity",
-          "when": "!aShareTurnover.hidden && config.aShareTurnover.stocks.enabled && (view == welove42.aShareTurnover.marketWatch)",
+          "when": "!aShareTurnover.hidden && (view == welove42.aShareTurnover.marketWatch)",
           "group": "navigation@5"
         },
         {
@@ -1273,6 +1343,11 @@
           "command": "welove42.aShareTurnover.overseas.remove",
           "when": "view == welove42.aShareTurnover.marketWatch && viewItem == aShareOverseasStock",
           "group": "inline@0"
+        },
+        {
+          "command": "welove42.aShareTurnover.overseas.selectStatus",
+          "when": "view == welove42.aShareTurnover.marketWatch && viewItem == aShareOverseasStock",
+          "group": "inline@1"
         },
         {
           "command": "welove42.aShareTurnover.overseas.open",
@@ -1417,6 +1492,10 @@
       ],
       "commandPalette": [
         {
+          "command": "welove42.aShareTurnover.overseas.selectStatus",
+          "when": "false"
+        },
+        {
           "command": "welove42.aShareTurnover.news.open",
           "when": "false"
         },
@@ -1478,7 +1557,7 @@
         },
         {
           "command": "welove42.aShareTurnover.overseas.selectSession",
-          "when": "!aShareTurnover.hidden && config.aShareTurnover.stocks.enabled"
+          "when": "!aShareTurnover.hidden"
         }
       ],
       "editor/title": [

@@ -612,7 +612,7 @@ test('集合竞价的报价过期按竞价分钟判断，09:25至09:30等待阶�
     h.c.dispose();
   }
 });
-test('盘前失败保留报价并按10秒重试；暂停和禁用时不自动请求', async () => {
+test('盘前失败保留报价并按10秒重试；暂停不请求，旧总开关不影响恢复', async () => {
   let fail = false;
   const h = setup({ 'aShareTurnover.stocks.symbols': ['sh600105'] }, async (symbols) => {
     if (fail) throw new Error('临时断网');
@@ -644,7 +644,9 @@ test('盘前失败保留报价并按10秒重试；暂停和禁用时不自动请
     h.c.paused = false;
     h.setNow('2026-10-26T09:25:00+08:00');
     await h.c.tick();
-    assert.equal(h.calls(), 3);
+    assert.equal(h.calls(), 4);
+    assert.equal(h.c.status.visible, true);
+    assert.equal(h.values.get('aShareTurnover.stocks.enabled'), false);
   } finally {
     h.c.dispose();
   }
@@ -784,13 +786,26 @@ test('进行中的请求合并，暂停会取消，迟到结果不能覆盖', as
     h.c.dispose();
   }
 });
-test('禁用股票模块只隐藏自己的状态栏与树，不影响成交额模块设置', async () => {
-  const h = setup({ 'aShareTurnover.stocks.symbols': ['600519'] });
+test('旧总开关为 false 时仍显示各市场自选和状态栏，不改写旧设置或成交额设置', async () => {
+  const h = setup({
+    'aShareTurnover.stocks.enabled': false,
+    'aShareTurnover.stocks.symbols': ['600519'],
+    'aShareTurnover.stocks.hkSymbols': ['hk00700'],
+    'aShareTurnover.stocks.usSymbols': ['usAAPL'],
+    'aShareTurnover.stocks.hkStatusBarMode': 'fixed',
+    'aShareTurnover.stocks.usStatusBarMode': 'fixed'
+  });
   try {
     await h.c.refresh();
     await h.api.workspace.getConfiguration('aShareTurnover').update('stocks.enabled', false);
-    assert.equal(h.c.status.visible, false);
-    assert.deepEqual(h.c.getChildren(), []);
+    assert.equal(h.c.status.visible, true);
+    assert.equal(h.c.overseas.statusItems.hk.visible, true);
+    assert.equal(h.c.overseas.statusItems.us.visible, true);
+    assert.equal(h.c.getChildren().length, 3);
+    assert.equal(h.c.getChildren(h.c.group)[0].symbol, 'sh600519');
+    assert.equal(h.c.getChildren(h.c.overseas.groups.hk)[0].symbol, 'hk00700');
+    assert.equal(h.c.getChildren(h.c.overseas.groups.us)[0].symbol, 'usAAPL');
+    assert.equal(h.values.get('aShareTurnover.stocks.enabled'), false);
     assert.equal(h.values.get('aShareTurnover.enabled'), undefined);
   } finally {
     h.c.dispose();

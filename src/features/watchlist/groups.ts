@@ -273,7 +273,7 @@ class StockGroups {
   }
   reorder(ids: string[], targetId?: string, token?: vscode.CancellationToken) {
     return this.parent.enqueueSettings(async () => {
-      if (!this.allowed() || token?.isCancellationRequested || (token && !this.parent.config.enabled)) return;
+      if (!this.allowed() || token?.isCancellationRequested) return;
       const selected = new Set(ids),
         order = this.groups.map((g) => g.id);
       if (!ids.length || ids.some((id) => !order.includes(id)) || selected.has(targetId || '')) return;

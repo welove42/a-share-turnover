@@ -35,6 +35,11 @@ interface StockPick extends vscode.QuickPickItem {
   empty?: boolean;
 }
 const WATCHLIST_MIME = 'application/vnd.code.tree.welove42.ashareturnover.watchlist';
+const OVERSEAS_STATUS_KEYS = new Set(
+  ['hk', 'us'].flatMap((market) =>
+    ['Mode', 'Symbol', 'Group', 'IntervalSeconds'].map((field) => `stocks.${market}StatusBar${field}`)
+  )
+);
 const DEBUG_ITEMS = [
   { kind: 'debugPlaceholder', id: 'intro', label: '运行和调试可帮助你发现和修复问题。' },
   { kind: 'debugPlaceholder', id: 'start', label: '运行和调试', icon: 'debug-start' },
@@ -66,12 +71,13 @@ class WatchlistController {
   declare paused: boolean;
   declare emitter: vscode.EventEmitter<any>;
   declare onDidChangeTreeData: vscode.Event<any>;
+  declare settingsEmitter: vscode.EventEmitter<void>;
+  declare onDidChangeSettings: vscode.Event<void>;
   declare tree: vscode.TreeView<any>;
   declare status: vscode.StatusBarItem;
   declare statusVisible: boolean;
   declare statusRendered: { text?: string; tooltip?: string; color?: string };
   declare config: {
-    enabled: boolean;
     symbols: any[];
     selected: string;
     statusBarRotation: 'off' | 'all' | 'group';
@@ -146,6 +152,8 @@ class WatchlistController {
     }
     this.emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.emitter.event;
+    this.settingsEmitter = new vscode.EventEmitter();
+    this.onDidChangeSettings = this.settingsEmitter.event;
     this.tree = vscode.window.createTreeView('welove42.aShareTurnover.marketWatch', {
       treeDataProvider: this,
       showCollapseAll: true,
@@ -182,33 +190,33 @@ class WatchlistController {
       const previous = this.config;
       this.config = this.readConfig();
       const overseasChanged = this.syncOverseas();
-      if (previous.enabled !== this.config.enabled) {
-        if (!this.config.enabled) for (const abort of Object.values(this.overseas.abort)) abort?.abort();
-        else if (!this.paused)
-          void Promise.all(Object.values(this.overseas.inflight)).then(() => this.overseas.refreshAll());
-      }
       const symbolsChanged = JSON.stringify(previous.symbols) !== JSON.stringify(this.config.symbols);
       const structural =
         overseasChanged ||
-        previous.enabled !== this.config.enabled ||
         symbolsChanged ||
         previous.sortBy !== this.config.sortBy ||
         previous.trendDisplay !== this.config.trendDisplay ||
         previous.volumeComparison !== this.config.volumeComparison ||
         JSON.stringify(previous.groups) !== JSON.stringify(this.config.groups) ||
         JSON.stringify(previous.colors) !== JSON.stringify(this.config.colors);
-      const reload =
-        previous.enabled !== this.config.enabled || symbolsChanged || previous.selected !== this.config.selected;
+      const reload = symbolsChanged || previous.selected !== this.config.selected;
       if (reload) {
         this.generation++;
         this.abort?.abort();
       }
       if (previous.selected !== this.config.selected) this.showRotationSelection(this.config.selected);
-      if (!previous.enabled && this.config.enabled) this.postponeRotation();
+      if (
+        !overseasChanged &&
+        JSON.stringify(previous) === JSON.stringify(this.config) &&
+        [...OVERSEAS_STATUS_KEYS].some((key) => event.affectsConfiguration(`aShareTurnover.${key}`))
+      ) {
+        this.overseas.renderStatusBars();
+        return;
+      }
       this.publish(structural);
-      if (reload && this.config.enabled && !this.paused) {
+      if (reload && !this.paused) {
         void (this.inflight || Promise.resolve()).then(() => {
-          if (!this.disposed && this.config.enabled && !this.paused) return this.refresh();
+          if (!this.disposed && !this.paused) return this.refresh();
         });
       }
     });
@@ -234,7 +242,6 @@ class WatchlistController {
     const rotationGroup = this.settings.get('stocks.statusBarRotationGroup', UNGROUPED);
     const rotationInterval = this.settings.get('stocks.statusBarRotationIntervalSeconds', 5);
     return {
-      enabled: c.get('stocks.enabled', true),
       symbols,
       selected,
       statusBarRotation: rotation === 'all' || rotation === 'group' ? rotation : 'off',
@@ -257,8 +264,8 @@ class WatchlistController {
     this.phaseKey = c.date + c.phase;
     this.publish(true);
     this.timer = setInterval(() => void this.tick(), 1000);
-    if (this.config.enabled && !this.paused) void this.refresh();
-    if (this.config.enabled && !this.paused) void this.overseas.refreshAll();
+    if (!this.paused) void this.refresh();
+    if (!this.paused) void this.overseas.refreshAll();
   }
   syncOverseas() {
     const previous = JSON.stringify([this.overseas.symbols, this.overseas.stockGroups]);
@@ -269,7 +276,7 @@ class WatchlistController {
       const running = Object.values(this.overseas.inflight);
       this.overseas.changed();
       void Promise.all(running).then(() => {
-        if (!this.disposed && !this.paused && this.config.enabled) return this.overseas.refreshAll();
+        if (!this.disposed && !this.paused) return this.overseas.refreshAll();
       });
     }
     return previous !== JSON.stringify([this.overseas.symbols, this.overseas.stockGroups]);
@@ -313,11 +320,11 @@ class WatchlistController {
     const boundary = key !== this.phaseKey;
     const openingAfterAuction = boundary && clock.phase === 'opening' && this.auctionOnly;
     this.phaseKey = key;
-    if (this.config.enabled) this.advanceRotation();
-    this.publish(false);
-    if (this.config.enabled) this.overseas.tick(!this.paused);
+    this.advanceRotation();
+    // 港美股 tick 会推进轮播并刷新自己的状态栏，避免先重复渲染一遍。
+    this.publish(false, false);
+    this.overseas.tick(!this.paused);
     if (
-      this.config.enabled &&
       !this.paused &&
       (!this.inflight || openingAfterAuction) &&
       this.autoRefreshAllowed(clock) &&
@@ -457,7 +464,6 @@ class WatchlistController {
   }
   getChildren(element) {
     if (this.hidden) return element ? [] : DEBUG_ITEMS;
-    if (!this.config.enabled) return [];
     if (!element) return [this.group, ...this.overseas.getGroups()];
     if (element.kind === 'overseasGroup') return this.overseas.getChildren(element);
     if (element.kind === 'stockGroup') return this.groupingFor(element.market)?.children(element.id) || [];
@@ -566,7 +572,7 @@ class WatchlistController {
     tip.appendText('\n拖动可排序或移动分组；点击查看详细图表，右键可移动分组、删除自选或在底部显示。');
     return tip;
   }
-  publish(structural = false) {
+  publish(structural = false, renderOverseas = true) {
     if (this.disposed) return;
     this.activity?.refresh();
     this.insights?.reconcile();
@@ -576,15 +582,14 @@ class WatchlistController {
       this.tree.message = undefined;
       if (structural) this.emitter.fire(undefined);
       this.renderStatus();
+      if (renderOverseas) this.overseas.renderStatusBars();
       return;
     }
     const clock = this.clock();
     const hasOverseas = this.overseas && (this.overseas.symbols.hk.length || this.overseas.symbols.us.length);
-    const description = !this.config.enabled
-      ? '已禁用'
-      : this.paused
-        ? '已暂停'
-        : `${hasOverseas ? 'A股 ' : ''}${PHASE_LABELS[clock.phase]} · ${this.autoRefreshAllowed(clock) && clock.phase !== 'settling' ? '10秒刷新' : '自动刷新已停止'}${hasOverseas ? '；港美股按各自时段刷新' : ''}`;
+    const description = this.paused
+      ? '已暂停'
+      : `${hasOverseas ? 'A股 ' : ''}${PHASE_LABELS[clock.phase]} · ${this.autoRefreshAllowed(clock) && clock.phase !== 'settling' ? '10秒刷新' : '自动刷新已停止'}${hasOverseas ? '；港美股按各自时段刷新' : ''}`;
     if (this.tree.description !== description) this.tree.description = description;
     const failing = this.config.symbols.filter((s) => this.errors.has(s)).length;
     const message =
@@ -609,9 +614,10 @@ class WatchlistController {
     if (structural || (reorder && this.config.sortBy !== 'manual')) this.emitter.fire(undefined);
     else for (const symbol of changes) this.emitter.fire(this.element(symbol));
     this.renderStatus();
+    if (renderOverseas) this.overseas.renderStatusBars();
   }
   renderStatus() {
-    if (!this.config.enabled || this.hidden) {
+    if (this.hidden) {
       if (this.statusVisible) {
         this.status.hide();
         this.statusVisible = false;
@@ -648,7 +654,7 @@ class WatchlistController {
     }
   }
   refresh(manual = false) {
-    if (this.disposed || this.hidden || !this.config.enabled) return Promise.resolve();
+    if (this.disposed || this.hidden) return Promise.resolve();
     const clock = this.clock();
     if (!manual && (this.paused || !this.autoRefreshAllowed(clock))) return Promise.resolve();
     const auction = !manual && clock.phase === 'auction';
@@ -755,7 +761,9 @@ class WatchlistController {
         'stocks.statusBarRotation',
         'stocks.statusBarRotationGroup',
         'stocks.statusBarRotationIntervalSeconds'
-      ].includes(key) && !COLOR_KEYS.has(key)
+      ].includes(key) &&
+        !COLOR_KEYS.has(key) &&
+        !OVERSEAS_STATUS_KEYS.has(key)
     );
   }
   async writeSettings(entries, reload = true) {
@@ -771,26 +779,28 @@ class WatchlistController {
           this.abort?.abort();
         }
         this.config = this.readConfig();
-        this.syncOverseas();
+        const overseasChanged = this.syncOverseas();
         if (previous.selected !== this.config.selected) this.showRotationSelection(this.config.selected);
-        if (!previous.enabled && this.config.enabled) this.postponeRotation();
-        this.publish(true);
-        if (reload && this.config.enabled && !this.paused)
+        const statusOnly =
+          !reload &&
+          entries.length > 0 &&
+          entries.every(([key]) => OVERSEAS_STATUS_KEYS.has(key)) &&
+          !overseasChanged &&
+          JSON.stringify(previous) === JSON.stringify(this.config);
+        if (statusOnly) {
+          this.overseas.renderStatusBars();
+          // 设置可能回退到本机存储，单独通知设置页，避免触发自选列表重绘。
+          this.settingsEmitter.fire();
+        } else this.publish(true);
+        if (reload && !this.paused)
           void (this.inflight || Promise.resolve()).then(() => {
-            if (!this.disposed && this.config.enabled && !this.paused) return this.refresh();
+            if (!this.disposed && !this.paused) return this.refresh();
           });
       }
     }
   }
   handleDrag(source, transfer, token) {
-    if (
-      this.disposed ||
-      this.hidden ||
-      !this.config.enabled ||
-      token.isCancellationRequested ||
-      !Array.isArray(source) ||
-      !source.length
-    )
+    if (this.disposed || this.hidden || token.isCancellationRequested || !Array.isArray(source) || !source.length)
       return;
     const market = source[0]?.market || 'a';
     if (
@@ -833,14 +843,7 @@ class WatchlistController {
   }
   handleDrop(target, transfer, token) {
     const payload = transfer.get(WATCHLIST_MIME)?.value;
-    if (
-      this.disposed ||
-      this.hidden ||
-      !this.config.enabled ||
-      token.isCancellationRequested ||
-      payload?.owner !== this.dragIdentity
-    )
-      return;
+    if (this.disposed || this.hidden || token.isCancellationRequested || payload?.owner !== this.dragIdentity) return;
     if (Array.isArray(payload.groupIds)) {
       const market = payload.market || 'a',
         grouping = this.groupingFor(market);
@@ -855,7 +858,7 @@ class WatchlistController {
     if (!Array.isArray(payload.symbols)) return;
     if (payload.market) return this.overseas.reorder(payload, target, token);
     return this.enqueueSettings(async () => {
-      if (this.disposed || token.isCancellationRequested || !this.config.enabled) return;
+      if (this.disposed || token.isCancellationRequested) return;
       if (this.hidden) return;
       if (this.config.groups.length) {
         if (target && ((target.market || 'a') !== 'a' || !['group', 'stockGroup', 'stock'].includes(target.kind)))
@@ -1122,10 +1125,10 @@ class WatchlistController {
     }
     if (!hidden) this.postponeRotation();
     this.publish(true);
-    if (!hidden && !this.paused && this.config.enabled) {
+    if (!hidden && !this.paused) {
       const pending = [this.inflight, ...Object.values(this.overseas.inflight)].filter(Boolean);
       void Promise.all(pending).then(() => {
-        if (!this.disposed && !this.hidden && !this.paused && this.config.enabled)
+        if (!this.disposed && !this.hidden && !this.paused)
           return Promise.all([this.refresh(), this.overseas.refreshAll(false, true)]);
       });
     }
@@ -1142,6 +1145,7 @@ class WatchlistController {
     this.tree.dispose();
     this.status.dispose();
     this.emitter.dispose();
+    this.settingsEmitter.dispose();
   }
 }
 export { WatchlistController };

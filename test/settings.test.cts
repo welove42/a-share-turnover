@@ -78,6 +78,35 @@ test('设置页覆盖常用配置，复用标签，真实保存并响应外部�
   }
 });
 
+test('设置和菜单不再提供自选总开关，保留用户的旧配置', async () => {
+  const { h, c, panel, send } = setup();
+  h.values.set('aShareTurnover.stocks.enabled', false);
+  try {
+    assert.ok(!Object.hasOwn(manifest.contributes.configuration.properties, 'aShareTurnover.stocks.enabled'));
+    assert.ok(
+      !c
+        .model()
+        .flatMap((group) => group.fields)
+        .some((field) => field.key === 'stocks.enabled')
+    );
+    const welcome = manifest.contributes.viewsWelcome.filter(
+      (item) => item.view === 'welove42.aShareTurnover.marketWatch'
+    );
+    assert.equal(welcome.length, 1);
+    assert.doesNotMatch(welcome[0].when, /stocks\.enabled/);
+    assert.doesNotMatch(JSON.stringify(manifest.contributes.menus), /config\.aShareTurnover\.stocks\.enabled/);
+    await send({ type: 'save', key: 'stocks.enabled', value: true });
+    assert.equal(panel.webview.messages.at(-1).ok, false);
+    assert.equal(h.values.get('aShareTurnover.stocks.enabled'), false);
+    const fields = c.model().flatMap((group) => group.fields);
+    assert.match(fields.find((f) => f.key === 'stockAlerts.mode').help, /暂停自选行情时不监测/);
+    assert.match(fields.find((f) => f.key === 'risk.enabled').help, /启用成交额.*上证指数行情/);
+    assert.doesNotMatch(fields.find((f) => f.key === 'risk.enabled').help, /开启自选行情/);
+  } finally {
+    c.dispose();
+  }
+});
+
 test('市场设置可切换状态栏温度或涨跌家数，默认温度，拒绝无效选项', async () => {
   const { h, c, panel, send } = setup();
   try {
@@ -151,6 +180,181 @@ test('A 股状态栏轮播默认关闭，模式与间隔可保存、校验和恢
     assert.equal(h.values.get('aShareTurnover.' + mode.key), 'off');
   } finally {
     c.dispose();
+  }
+});
+
+test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒绝跨市场选择', async () => {
+  const h = harness({
+    'aShareTurnover.stocks.hkSymbols': ['hk00700', 'hk00941'],
+    'aShareTurnover.stocks.usSymbols': ['usAAPL', 'usTSLA'],
+    'aShareTurnover.stocks.hkGroups': [{ id: 'hk-focus', name: '港股关注', symbols: ['hk00700'] }],
+    'aShareTurnover.stocks.usGroups': [{ id: 'us-focus', name: '美股关注', symbols: ['usTSLA'] }]
+  });
+  const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
+  const stocks = new WatchlistController(h.context);
+  const { SettingsController } = h.load('../dist/features/settings/controller.js');
+  const c = new SettingsController(h.context, { stocks, sources: [stocks] });
+  const quote = (symbol, name) => ({
+    symbol,
+    name,
+    priceText: '100.00',
+    percent: 1,
+    delta: 1,
+    previousClose: 99,
+    date: '2026-11-30',
+    timestamp: '20261130103000'
+  });
+  stocks.overseas.quotes.set('hk00700', quote('hk00700', '腾讯控股'));
+  stocks.overseas.quotes.set('usAAPL', quote('usAAPL', '苹果'));
+  c.open();
+  const panel = h.panels[0];
+  const token = panel.webview.html.match(/data-token="([a-f0-9]+)"/)[1];
+  const send = async (message) => {
+    panel.webview.receive.fire({ token, ...message });
+    await c.queue;
+  };
+  const field = (key) =>
+    c
+      .model()
+      .find((g) => g.id === 'stocks')
+      .fields.find((f) => f.key === `stocks.${key}`);
+  try {
+    for (const [market, symbol, otherSymbol, group, otherGroup] of [
+      ['hk', 'hk00700', 'usAAPL', 'hk-focus', 'us-focus'],
+      ['us', 'usAAPL', 'hk00700', 'us-focus', 'hk-focus']
+    ]) {
+      const modeKey = `${market}StatusBarMode`;
+      const symbolKey = `${market}StatusBarSymbol`;
+      const groupKey = `${market}StatusBarGroup`;
+      const intervalKey = `${market}StatusBarIntervalSeconds`;
+      const mode = field(modeKey);
+      const selected = field(symbolKey);
+      const selectedGroup = field(groupKey);
+      const interval = field(intervalKey);
+      assert.equal(mode.value, 'off');
+      assert.deepEqual(
+        mode.options.map((o) => o.value),
+        ['off', 'fixed', 'all', 'group']
+      );
+      assert.match(mode.help, /不增加请求/);
+      assert.equal(selected.value, '');
+      assert.equal(selected.options[0].value, '');
+      assert.deepEqual(selected.visibleWhen, { key: `stocks.${modeKey}`, value: 'fixed' });
+      assert.ok(
+        selected.options.some((o) => o.value === symbol && o.label.includes(market === 'hk' ? '腾讯控股' : '苹果'))
+      );
+      assert.ok(!selected.options.some((o) => o.value === otherSymbol));
+      assert.deepEqual(selectedGroup.visibleWhen, { key: `stocks.${modeKey}`, value: 'group' });
+      assert.ok(selectedGroup.options.some((o) => o.value === group));
+      assert.ok(selectedGroup.options.some((o) => o.value === 'ungrouped'));
+      assert.ok(!selectedGroup.options.some((o) => o.value === otherGroup));
+      assert.equal(interval.value, 5);
+      assert.equal(interval.min, 1);
+      assert.equal(interval.max, 300);
+      assert.deepEqual(interval.visibleWhen, { key: `stocks.${modeKey}`, value: ['all', 'group'] });
+      await send({ type: 'save', key: `stocks.${modeKey}`, value: 'group' });
+      await send({ type: 'save', key: `stocks.${symbolKey}`, value: symbol });
+      await send({ type: 'save', key: `stocks.${groupKey}`, value: group });
+      await send({ type: 'save', key: `stocks.${intervalKey}`, value: 1 });
+      assert.equal(h.values.get(`aShareTurnover.stocks.${modeKey}`), 'group');
+      assert.equal(h.values.get(`aShareTurnover.stocks.${symbolKey}`), symbol);
+      assert.equal(h.values.get(`aShareTurnover.stocks.${groupKey}`), group);
+      assert.equal(h.values.get(`aShareTurnover.stocks.${intervalKey}`), 1);
+      for (const [key, value] of [
+        [symbolKey, otherSymbol],
+        [groupKey, otherGroup],
+        [intervalKey, 0],
+        [intervalKey, 301],
+        [intervalKey, 1.5]
+      ]) {
+        await send({ type: 'save', key: `stocks.${key}`, value });
+        assert.equal(panel.webview.messages.at(-1).ok, false);
+      }
+      assert.equal(h.values.get(`aShareTurnover.stocks.${symbolKey}`), symbol);
+      assert.equal(h.values.get(`aShareTurnover.stocks.${groupKey}`), group);
+      assert.equal(h.values.get(`aShareTurnover.stocks.${intervalKey}`), 1);
+    }
+    await stocks.groupingFor('hk').remove('hk-focus');
+    assert.deepEqual(field('hkStatusBarGroup').options, [
+      { value: 'ungrouped', label: '未分组（2 只）' },
+      { value: 'hk-focus', label: '分组已删除，请重新选择' }
+    ]);
+    assert.ok(field('usStatusBarGroup').options.some((o) => o.value === 'us-focus'));
+    await send({ type: 'save', key: 'stocks.hkStatusBarGroup', value: 'hk-focus' });
+    assert.equal(panel.webview.messages.at(-1).ok, false);
+    await send({ type: 'reset', key: 'stocks.hkStatusBarSymbol' });
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarSymbol'), '');
+    await send({ type: 'reset', key: 'stocks.hkStatusBarMode' });
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+  } finally {
+    c.dispose();
+    stocks.dispose();
+  }
+});
+
+test('原生设置中的港美短代码正确匹配设置页选项；无效与跨市场值仍标记并拒绝保存', async () => {
+  const h = harness({
+    'aShareTurnover.stocks.hkSymbols': ['700', '941'],
+    'aShareTurnover.stocks.usSymbols': ['aapl', 'tsla'],
+    'aShareTurnover.stocks.hkStatusBarMode': 'fixed',
+    'aShareTurnover.stocks.usStatusBarMode': 'fixed',
+    'aShareTurnover.stocks.hkStatusBarSymbol': '700',
+    'aShareTurnover.stocks.usStatusBarSymbol': 'AAPL.OQ'
+  });
+  const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
+  const stocks = new WatchlistController(h.context);
+  const { SettingsController } = h.load('../dist/features/settings/controller.js');
+  const c = new SettingsController(h.context, { stocks, sources: [stocks] });
+  let requests = 0;
+  stocks.refresh = async () => requests++;
+  stocks.overseas.refreshAll = async () => requests++;
+  const field = (market) =>
+    c
+      .model()
+      .find((g) => g.id === 'stocks')
+      .fields.find((f) => f.key === `stocks.${market}StatusBarSymbol`);
+  c.open();
+  const panel = h.panels[0];
+  const token = panel.webview.html.match(/data-token="([a-f0-9]+)"/)[1];
+  const save = async (market, value) => {
+    panel.webview.receive.fire({ token, type: 'save', key: `stocks.${market}StatusBarSymbol`, value });
+    await c.queue;
+    return panel.webview.messages.findLast((m) => m.type === 'result');
+  };
+  try {
+    for (const [market, normalized, original] of [
+      ['hk', 'hk00700', '700'],
+      ['us', 'usAAPL', 'AAPL.OQ']
+    ]) {
+      const selected = field(market);
+      assert.equal(selected.value, normalized);
+      assert.ok(selected.options.some((option) => option.value === normalized && !option.label.includes('已不在自选')));
+      assert.ok(!selected.options.some((option) => option.value === original));
+      assert.equal(h.values.get(`aShareTurnover.stocks.${market}StatusBarSymbol`), original);
+    }
+    assert.equal((await save('hk', 'hk00941')).ok, true);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarSymbol'), 'hk00941');
+    assert.equal((await save('us', 'usTSLA')).ok, true);
+    assert.equal(h.values.get('aShareTurnover.stocks.usStatusBarSymbol'), 'usTSLA');
+    for (const [market, invalid] of [
+      ['hk', 'usTSLA'],
+      ['us', 'hk00700'],
+      ['hk', '../bad'],
+      ['us', '../bad']
+    ]) {
+      assert.equal((await save(market, invalid)).ok, false);
+      assert.notEqual(h.values.get(`aShareTurnover.stocks.${market}StatusBarSymbol`), invalid);
+      h.values.set(`aShareTurnover.stocks.${market}StatusBarSymbol`, invalid);
+      const selected = field(market);
+      assert.equal(selected.value, invalid);
+      assert.ok(selected.options.some((option) => option.value === invalid && option.label.includes('已不在自选')));
+    }
+    h.values.set('aShareTurnover.stocks.hkStatusBarSymbol', '12345');
+    assert.ok(field('hk').options.some((option) => option.value === '12345' && option.label.includes('已不在自选')));
+    assert.equal(requests, 0);
+  } finally {
+    c.dispose();
+    stocks.dispose();
   }
 });
 

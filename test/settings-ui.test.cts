@@ -366,6 +366,97 @@ test('状态栏轮播按模式展示分组，分组改名或删除后动态更�
   assert.equal(p.sent.at(-1).value, 'ungrouped');
 });
 
+test('移除自选总开关后风险提示不再要求开启自选，成交额依赖仍正常提示', () => {
+  const p = page();
+  const groups = [
+    {
+      id: 'market',
+      title: '市场',
+      actions: [],
+      fields: [
+        { key: 'enabled', label: '显示成交额', type: 'boolean', value: true },
+        { key: 'temperature.enabled', label: '温度', type: 'boolean', value: true },
+        { key: 'risk.enabled', label: '风险提示', type: 'boolean', value: true }
+      ]
+    }
+  ];
+  p.receive({ type: 'state', groups });
+  assert.equal(p.nodes.get('dependencies').textContent, '');
+  groups[0].fields[0].value = false;
+  p.receive({ type: 'state', groups });
+  assert.match(p.nodes.get('dependencies').textContent, /显示成交额/);
+  assert.doesNotMatch(p.nodes.get('dependencies').textContent, /启用自选行情/);
+  groups[0].fields[0].value = true;
+  p.receive({ type: 'state', groups });
+  assert.equal(p.nodes.get('dependencies').textContent, '');
+});
+
+test('港美状态栏设置按各自的固定或轮播模式显示相关选项', () => {
+  const p = page();
+  const fields = ['hk', 'us'].flatMap((market) => {
+    const mode = `stocks.${market}StatusBarMode`;
+    return [
+      {
+        key: mode,
+        label: `${market}模式`,
+        type: 'select',
+        value: 'off',
+        options: ['off', 'fixed', 'all', 'group'].map((value) => ({ value, label: value }))
+      },
+      {
+        key: `stocks.${market}StatusBarSymbol`,
+        label: `${market}固定`,
+        type: 'select',
+        value: '',
+        options: [{ value: '', label: '自动' }],
+        visibleWhen: { key: mode, value: 'fixed' }
+      },
+      {
+        key: `stocks.${market}StatusBarGroup`,
+        label: `${market}分组`,
+        type: 'select',
+        value: 'ungrouped',
+        options: [{ value: 'ungrouped', label: '未分组' }],
+        visibleWhen: { key: mode, value: 'group' }
+      },
+      {
+        key: `stocks.${market}StatusBarIntervalSeconds`,
+        label: `${market}间隔`,
+        type: 'integer',
+        value: 5,
+        min: 1,
+        max: 300,
+        visibleWhen: { key: mode, value: ['all', 'group'] }
+      }
+    ];
+  });
+  const groups = [{ id: 'stocks', title: '自选与图表', actions: [], fields }];
+  p.receive({ type: 'state', groups });
+  const article = (key) => {
+    const all = descendants(p.nodes.get('sections'));
+    const input = all.find((n) => n.id === `field-stocks.${key}`);
+    return all.find((n) => n.tag === 'article' && descendants(n).includes(input));
+  };
+  const setMode = (market, mode) => {
+    fields.find((f) => f.key === `stocks.${market}StatusBarMode`).value = mode;
+    p.receive({ type: 'state', groups });
+  };
+  for (const market of ['hk', 'us']) {
+    for (const [mode, symbolVisible, groupVisible, intervalVisible] of [
+      ['off', false, false, false],
+      ['fixed', true, false, false],
+      ['all', false, false, true],
+      ['group', false, true, true]
+    ]) {
+      setMode(market, mode);
+      assert.equal(article(`${market}StatusBarSymbol`).hidden, !symbolVisible);
+      assert.equal(article(`${market}StatusBarGroup`).hidden, !groupVisible);
+      assert.equal(article(`${market}StatusBarIntervalSeconds`).hidden, !intervalVisible);
+    }
+    setMode(market, 'off');
+  }
+});
+
 test('提交轮播分组时分组被删除，保存失败后恢复当前值和最新选项', () => {
   const p = page();
   const groups = [

@@ -7,6 +7,7 @@ import { normalizeDate, timeToMinute } from '../../turnover/market';
 import { normalizeOverseas } from './symbols';
 import { parseMarketSuggestions } from '../search';
 import { StockGroups, normalizeGroups, UNGROUPED } from '../groups';
+import { stockStatusColor } from '../colors';
 import {
   US_NIGHT_CALENDAR_START,
   US_NIGHT_START_MINUTE,
@@ -22,6 +23,15 @@ interface OverseasPick extends vscode.QuickPickItem {
   empty?: boolean;
 }
 type UsDisplayMode = 'auto' | 'overnight' | 'pre' | 'regular' | 'post';
+type OverseasMarket = 'hk' | 'us';
+type OverseasStatusMode = 'off' | 'fixed' | 'all' | 'group';
+interface OverseasRotation {
+  key: string;
+  interval: number;
+  symbol: string;
+  nextAt: number;
+  lastAt: number;
+}
 const US_DISPLAY_KEY = 'usDisplayMode';
 const US_DISPLAY_MODES: ReadonlyArray<{ mode: UsDisplayMode; label: string; detail: string }> = [
   { mode: 'auto', label: '自动', detail: '跟随美东交易时段，默认使用此模式。' },
@@ -205,6 +215,16 @@ class OverseasWatchlist {
   declare symbols: Record<string, string[]>;
   declare stockGroups: Record<string, import('../../../shared/types').StockGroup[]>;
   declare picker: vscode.QuickPick<OverseasPick> | null | undefined;
+  declare statusItems: Record<OverseasMarket, vscode.StatusBarItem>;
+  private statusVisible: Record<OverseasMarket, boolean> = { hk: false, us: false };
+  private statusRendered: Record<OverseasMarket, { text?: string; tooltip?: string; color?: string }> = {
+    hk: {},
+    us: {}
+  };
+  private statusRotation: Record<OverseasMarket, OverseasRotation> = {
+    hk: { key: '', interval: 0, symbol: '', nextAt: 0, lastAt: 0 },
+    us: { key: '', interval: 0, symbol: '', nextAt: 0, lastAt: 0 }
+  };
 
   constructor(parent, request = requestQuoteText, extendedProvider = new UsExtendedProvider()) {
     this.parent = parent;
@@ -249,6 +269,19 @@ class OverseasWatchlist {
     this.usPhaseKey = usPhaseKey(clock);
     this.grouping = { hk: new StockGroups(parent, 'hk'), us: new StockGroups(parent, 'us') };
     this.usHeaderSignature = this.usModeDescription();
+    this.statusItems = {
+      hk: vscode.window.createStatusBarItem('aShareTurnover.selectedHkStock', vscode.StatusBarAlignment.Right, 98.9),
+      us: vscode.window.createStatusBarItem('aShareTurnover.selectedUsStock', vscode.StatusBarAlignment.Right, 98.8)
+    };
+    for (const market of ['hk', 'us'] as const) {
+      const item = this.statusItems[market];
+      item.name = `${market === 'hk' ? '港股' : '美股'}自选股`;
+      item.command = {
+        command: 'welove42.aShareTurnover.overseas.selectStatus',
+        title: `选择${market === 'hk' ? '港股' : '美股'}底部显示个股`,
+        arguments: [market]
+      };
+    }
   }
   validQuote(q) {
     try {
@@ -325,7 +358,7 @@ class OverseasWatchlist {
     return `自动：${US_PHASE_LABELS[earlyClose ? 'post' : clock.phase]}`;
   }
   async chooseUsSession() {
-    if (this.parent.hidden || this.parent.disposed || !this.parent.config.enabled) return;
+    if (this.parent.hidden || this.parent.disposed) return;
     const selected = await privateUI.showQuickPick(
       US_DISPLAY_MODES.map((item) => ({
         ...item,
@@ -493,7 +526,7 @@ class OverseasWatchlist {
   displayQuotes(market) {
     return market === 'us' ? new Map(this.symbols.us.map((s) => [s, this.displayInfo(s).quote])) : this.quotes;
   }
-  getTreeItem(element) {
+  getTreeItem(element, forStatus = false) {
     if (element.kind === 'overseasGroup') {
       const label = element.market === 'hk' ? '港股' : '美股';
       const item = new vscode.TreeItem(
@@ -591,16 +624,230 @@ class OverseasWatchlist {
     }
     const grouping = this.grouping[element.market];
     if (grouping.groups.length) tip.appendText(`\n分组：${grouping.bucket(grouping.idFor(element.symbol)).name}`);
-    tip.appendText('\n点击在浏览器查看行情，行尾可删除。');
+    if (!forStatus) tip.appendText('\n点击在浏览器查看行情，行尾可删除。');
     item.tooltip = tip;
-    this.parent.insights?.decorate(
-      item,
-      q,
-      element.market,
-      stale,
-      element.market !== 'us' || display.phase === 'regular'
-    );
+    // 状态栏只复用现有行情与提示，不触发列表指标所需的额外历史请求。
+    if (!forStatus)
+      this.parent.insights?.decorate(
+        item,
+        q,
+        element.market,
+        stale,
+        element.market !== 'us' || display.phase === 'regular'
+      );
     return item;
+  }
+  private statusConfig(market: OverseasMarket) {
+    const settings = this.parent.settings;
+    const rawMode = settings.get(`stocks.${market}StatusBarMode`, 'off');
+    const mode: OverseasStatusMode = ['fixed', 'all', 'group'].includes(rawMode) ? rawMode : 'off';
+    const rawSymbol = settings.get(`stocks.${market}StatusBarSymbol`, '');
+    let symbol = '';
+    try {
+      if (typeof rawSymbol === 'string' && rawSymbol.trim()) symbol = normalizeOverseas(rawSymbol, market);
+    } catch {}
+    const rawGroup = settings.get(`stocks.${market}StatusBarGroup`, UNGROUPED);
+    const rawInterval = settings.get(`stocks.${market}StatusBarIntervalSeconds`, 5);
+    return {
+      mode,
+      symbol: this.symbols[market].includes(symbol) ? symbol : this.symbols[market][0] || '',
+      group: typeof rawGroup === 'string' ? rawGroup.trim() : UNGROUPED,
+      interval:
+        typeof rawInterval === 'number' && Number.isFinite(rawInterval)
+          ? Math.max(1, Math.min(300, Math.round(rawInterval)))
+          : 5
+    };
+  }
+  private statusScope(market: OverseasMarket, config: ReturnType<OverseasWatchlist['statusConfig']>) {
+    if (config.mode !== 'all' && config.mode !== 'group') return null;
+    const grouping = this.grouping[market];
+    // 手动排序无需生成报价表；其他排序方式只需为整个市场生成一次。
+    const quotes = this.parent.config.sortBy === 'manual' ? null : this.displayQuotes(market);
+    const order = (symbols: string[]) =>
+      quotes ? orderedSymbols(symbols, quotes, this.parent.config.sortBy) : [...symbols];
+    const marketLabel = market === 'hk' ? '港股' : '美股';
+    if (config.mode === 'all') {
+      const symbols = grouping.groups.length
+        ? grouping.buckets().flatMap((group) => order(group.symbols))
+        : order(this.symbols[market]);
+      return {
+        key: 'all',
+        label: `全部${marketLabel}自选`,
+        symbols,
+        reason: symbols.length ? undefined : `暂无${marketLabel}自选`
+      };
+    }
+    const group = grouping.bucket(config.group);
+    if (!group)
+      return {
+        key: `group:${config.group}`,
+        label: '指定分组',
+        symbols: [] as string[],
+        reason: config.group ? '所选分组已删除或不存在' : '尚未选择分组'
+      };
+    const symbols = order(group.symbols);
+    return {
+      key: `group:${config.group}`,
+      label: group.name,
+      symbols,
+      reason: symbols.length ? undefined : `“${group.name}”中暂无${marketLabel}自选`
+    };
+  }
+  private reconcileStatusRotation(market: OverseasMarket, config: ReturnType<OverseasWatchlist['statusConfig']>) {
+    const scope = this.statusScope(market, config);
+    const state = this.statusRotation[market];
+    if (!scope?.symbols.length) {
+      this.statusRotation[market] = { key: '', interval: 0, symbol: '', nextAt: 0, lastAt: 0 };
+      return scope;
+    }
+    const now = this.parent.now().getTime();
+    if (state.key !== scope.key || !scope.symbols.includes(state.symbol)) {
+      this.statusRotation[market] = {
+        key: scope.key,
+        interval: config.interval,
+        symbol: scope.symbols[0],
+        nextAt: now + config.interval * 1000,
+        lastAt: now
+      };
+    } else {
+      if (!state.nextAt || state.interval !== config.interval || now < state.lastAt) {
+        state.interval = config.interval;
+        state.nextAt = now + config.interval * 1000;
+      }
+      state.lastAt = now;
+    }
+    return scope;
+  }
+  /** 仅渲染已有报价；自动轮播不修改设置，也不发起行情或指标请求。 */
+  renderStatusBars(onlyMarket?: OverseasMarket, advance = false) {
+    for (const market of onlyMarket ? [onlyMarket] : (['hk', 'us'] as const)) {
+      const status = this.statusItems[market];
+      const config = this.statusConfig(market);
+      if (this.parent.disposed || this.parent.hidden || config.mode === 'off') {
+        if (this.statusVisible[market]) {
+          status.hide();
+          this.statusVisible[market] = false;
+        }
+        // 恢复显示后给予完整的间隔，避免老板键解除时立即跳转。
+        this.statusRotation[market].nextAt = 0;
+        continue;
+      }
+      const scope = this.reconcileStatusRotation(market, config);
+      if (advance && scope?.symbols.length) {
+        const state = this.statusRotation[market];
+        const now = this.parent.now().getTime();
+        if (now >= state.nextAt) {
+          state.symbol = scope.symbols[(scope.symbols.indexOf(state.symbol) + 1) % scope.symbols.length];
+          state.nextAt = now + config.interval * 1000;
+        }
+      }
+      const symbol = scope?.symbols.length ? this.statusRotation[market].symbol : config.symbol;
+      const label = market === 'hk' ? '港股' : '美股';
+      const display = symbol ? this.displayInfo(symbol) : null;
+      const q = display?.quote;
+      const name =
+        q?.name ||
+        this.quotes.get(symbol)?.name ||
+        this.extended.get(symbol)?.overnight?.name ||
+        this.extended.get(symbol)?.pre?.name ||
+        this.extended.get(symbol)?.post?.name ||
+        symbol;
+      const description = display?.description || '';
+      const staleLabel =
+        q && display?.stale && !/未更新|缓存|历史|休市|较早|获取失败|暂无|待确认/.test(description) ? ' · 未更新' : '';
+      const usStatusClock = market === 'us' && this.usDisplayMode === 'auto' ? usClock(this.parent.now()) : null;
+      const closedLabel =
+        usStatusClock?.phase === 'closed' && !unconfirmedUsNight(usStatusClock) && !description.includes('休市')
+          ? ' · 休市'
+          : '';
+      const text = !symbol
+        ? `[${label}] 暂无自选`
+        : q
+          ? `[${label} ${name}] ${q.priceText} ${q.percent > 0 ? '$(triangle-up)' : q.percent < 0 ? '$(triangle-down)' : '$(dash)'} (${percentText(q.percent)})${description ? ` · ${description}` : ''}${staleLabel}${closedLabel}${this.parent.paused ? ' · 暂停' : ''}`
+          : `[${label} ${name}] ${description || (display?.error ? '获取失败' : '待获取')}${closedLabel}${this.parent.paused ? ' · 暂停' : ''}`;
+      const tooltip = symbol
+        ? (this.getTreeItem(this.element(symbol), true).tooltip as vscode.MarkdownString)
+        : new vscode.MarkdownString(`${label}暂无自选股，请先在自选列表中添加。`);
+      if (this.parent.paused) tooltip.appendText('\n自动刷新已暂停，显示现有报价。');
+      if (scope)
+        tooltip.appendText(
+          scope.reason
+            ? `\n底部轮播暂未生效：${scope.reason}，显示固定选择。`
+            : `\n底部轮播：${scope.label}，每 ${config.interval} 秒切换。`
+        );
+      tooltip.appendText(`\n点击选择固定显示的${label}自选股。`);
+      const color = q && !display?.stale && !this.parent.paused
+        ? stockStatusColor(q.percent, this.parent.config.colors)
+        : undefined;
+      const previous = this.statusRendered[market];
+      if (previous.text !== text) status.text = text;
+      if (previous.tooltip !== tooltip.value) status.tooltip = tooltip;
+      if (previous.color !== color)
+        status.color = color?.startsWith('#') ? color : color ? new vscode.ThemeColor(color) : undefined;
+      this.statusRendered[market] = { text, tooltip: tooltip.value, color };
+      if (!this.statusVisible[market]) {
+        status.show();
+        this.statusVisible[market] = true;
+      }
+    }
+  }
+  async selectStatus(input: OverseasMarket | { market: OverseasMarket; symbol: string }) {
+    const market = typeof input === 'string' ? input : input?.market;
+    if (!['hk', 'us'].includes(market) || this.parent.hidden || this.parent.disposed) return;
+    const label = market === 'hk' ? '港股' : '美股';
+    let selectedSymbol = '';
+    if (typeof input === 'object') {
+      try {
+        selectedSymbol = normalizeOverseas(input.symbol, market);
+      } catch {}
+      if (!this.symbols[market].includes(selectedSymbol)) {
+        void privateUI.showErrorMessage(`请先添加${label}自选股。`);
+        return;
+      }
+    } else {
+      const config = this.statusConfig(market);
+      const scope = this.reconcileStatusRotation(market, config);
+      const current = scope?.symbols.length ? this.statusRotation[market].symbol : config.symbol;
+      const grouping = this.grouping[market];
+      const quotes = this.parent.config.sortBy === 'manual' ? null : this.displayQuotes(market);
+      const order = (symbols: string[]) =>
+        quotes ? orderedSymbols(symbols, quotes, this.parent.config.sortBy) : [...symbols];
+      const ordered = grouping.groups.length
+        ? grouping.buckets().flatMap((group) => order(group.symbols))
+        : order(this.symbols[market]);
+      if (!ordered.length) {
+        void privateUI.showErrorMessage(`请先添加${label}自选股。`);
+        return;
+      }
+      const entries = ordered.map((symbol) => {
+        const display = this.displayInfo(symbol);
+        const quote = display.quote;
+        return {
+          label: quote?.name || this.quotes.get(symbol)?.name || symbol,
+          description: `${symbol}  ${quote?.priceText || '—'}  ${percentText(quote?.percent ?? null)}${symbol === current ? '  当前显示' : ''}`,
+          detail: display.description || undefined,
+          symbol
+        };
+      });
+      const selected = await privateUI.showQuickPick(entries, { title: `选择底部固定显示的${label}自选股` });
+      if (!selected || this.parent.hidden || this.parent.disposed) return;
+      selectedSymbol = selected.symbol;
+    }
+    try {
+      await this.parent.enqueueSettings(async () => {
+        if (this.parent.hidden || this.parent.disposed || !this.symbols[market].includes(selectedSymbol))
+          return;
+        await this.parent.writeSettings(
+          [
+            [`stocks.${market}StatusBarSymbol`, selectedSymbol],
+            [`stocks.${market}StatusBarMode`, 'fixed']
+          ],
+          false
+        );
+      });
+    } catch {
+      if (!this.parent.hidden && !this.parent.disposed) void privateUI.showErrorMessage('保存底部显示个股失败，请重试。');
+    }
   }
   stale(symbol) {
     const q = this.quotes.get(symbol),
@@ -608,8 +855,9 @@ class OverseasWatchlist {
     if (!q || this.cached.has(symbol) || this.errors.has(symbol) || q.date !== clock.date) return true;
     return clock.polling && clock.minute - timeToMinute(q.timestamp.slice(8, 12)) > 2;
   }
-  publish(m) {
+  publish(m, advance = false) {
     if (this.parent.hidden || this.parent.disposed) return;
+    this.renderStatusBars(m, advance);
     const header = m === 'us' ? this.usModeDescription() : '';
     const headerChanged = m === 'us' && header !== this.usHeaderSignature;
     if (m === 'us') this.usHeaderSignature = header;
@@ -638,7 +886,7 @@ class OverseasWatchlist {
   }
   tick(active = true) {
     for (const m of ['hk', 'us']) {
-      this.publish(m);
+      this.publish(m, true);
       const clock = localClock(this.parent.now(), m),
         key = m === 'us' ? usPhaseKey(clock) : (clock.tradingDate || clock.date) + ':' + clock.phase,
         boundary = m === 'us' && key !== this.usPhaseKey;
@@ -665,7 +913,6 @@ class OverseasWatchlist {
     if (
       this.parent.disposed ||
       this.parent.hidden ||
-      !this.parent.config.enabled ||
       (this.parent.paused && !force) ||
       !this.symbols[m].length
     )
@@ -676,7 +923,7 @@ class OverseasWatchlist {
         const followup = this.inflight[m]!.then(async () => {
           // 若有其他刷新先一步开始，允许重新排队，避免等待当前 Promise 自身。
           if (this.pendingBoundary[m] === followup) delete this.pendingBoundary[m];
-          if (this.parent.disposed || this.parent.hidden || this.parent.paused || !this.parent.config.enabled) return;
+          if (this.parent.disposed || this.parent.hidden || this.parent.paused) return;
           const clock = usClock(this.parent.now());
           if ((clock.phase !== 'closed' && clock.quotePolling) || usClosingConfirmation(clock))
             await this.refresh(m, false, true, { fromTick: true });
@@ -1023,7 +1270,7 @@ class OverseasWatchlist {
     )
       return;
     return this.parent.enqueueSettings(async () => {
-      if (this.parent.disposed || this.parent.hidden || token?.isCancellationRequested || !this.parent.config.enabled)
+      if (this.parent.disposed || this.parent.hidden || token?.isCancellationRequested)
         return;
       const grouping = this.grouping[market];
       const id =
@@ -1049,6 +1296,8 @@ class OverseasWatchlist {
     this.generation++;
     for (const c of Object.values(this.abort)) c?.abort();
     this.picker?.hide();
+    this.statusItems.hk.dispose();
+    this.statusItems.us.dispose();
   }
 }
 export { OverseasWatchlist, normalizeOverseas, parseOverseasSearch, parseOverseasQuotes, localClock };
