@@ -391,8 +391,14 @@ test('移除自选总开关后风险提示不再要求开启自选，成交额�
   assert.equal(p.nodes.get('dependencies').textContent, '');
 });
 
-test('港美状态栏设置按各自的固定或轮播模式显示相关选项', () => {
+test('港美显示开关和轮播方式按分类显示，隐藏时仍可配置轮播', () => {
   const p = page();
+  const visibilityFields = ['hk', 'us'].map((market) => ({
+    key: `stocks.${market}StatusBarVisibleUI`,
+    label: `显示${market}`,
+    type: 'boolean',
+    value: false
+  }));
   const fields = ['hk', 'us'].flatMap((market) => {
     const mode = `stocks.${market}StatusBarMode`;
     return [
@@ -400,8 +406,8 @@ test('港美状态栏设置按各自的固定或轮播模式显示相关选项',
         key: mode,
         label: `${market}模式`,
         type: 'select',
-        value: 'off',
-        options: ['off', 'fixed', 'all', 'group'].map((value) => ({ value, label: value }))
+        value: 'fixed',
+        options: ['fixed', 'all', 'group'].map((value) => ({ value, label: value }))
       },
       {
         key: `stocks.${market}StatusBarSymbol`,
@@ -430,7 +436,10 @@ test('港美状态栏设置按各自的固定或轮播模式显示相关选项',
       }
     ];
   });
-  const groups = [{ id: 'stocks', title: '自选与图表', actions: [], fields }];
+  const groups = [
+    { id: 'market', title: '状态栏与市场', actions: [], fields: visibilityFields },
+    { id: 'stocks', title: '自选与图表', actions: [], fields }
+  ];
   p.receive({ type: 'state', groups });
   const article = (key) => {
     const all = descendants(p.nodes.get('sections'));
@@ -443,7 +452,6 @@ test('港美状态栏设置按各自的固定或轮播模式显示相关选项',
   };
   for (const market of ['hk', 'us']) {
     for (const [mode, symbolVisible, groupVisible, intervalVisible] of [
-      ['off', false, false, false],
       ['fixed', true, false, false],
       ['all', false, false, true],
       ['group', false, true, true]
@@ -453,8 +461,20 @@ test('港美状态栏设置按各自的固定或轮播模式显示相关选项',
       assert.equal(article(`${market}StatusBarGroup`).hidden, !groupVisible);
       assert.equal(article(`${market}StatusBarIntervalSeconds`).hidden, !intervalVisible);
     }
-    setMode(market, 'off');
+    setMode(market, 'fixed');
   }
+  p.nodes.get('categories').children.find((n) => n.dataset.id === 'market').dispatch('click');
+  assert.equal(article('hkStatusBarVisibleUI').hidden, false);
+  assert.equal(article('hkStatusBarMode').hidden, true);
+  const checkbox = descendants(p.nodes.get('sections')).find((n) => n.id === 'field-stocks.hkStatusBarVisibleUI');
+  checkbox.checked = true;
+  checkbox.dispatch('change');
+  assert.equal(p.sent.at(-1).type, 'save');
+  assert.equal(p.sent.at(-1).key, 'stocks.hkStatusBarVisibleUI');
+  assert.equal(p.sent.at(-1).value, true);
+  p.nodes.get('categories').children.find((n) => n.dataset.id === 'stocks').dispatch('click');
+  assert.equal(article('hkStatusBarVisibleUI').hidden, true);
+  assert.equal(article('hkStatusBarMode').hidden, false);
 });
 
 test('提交轮播分组时分组被删除，保存失败后恢复当前值和最新选项', () => {

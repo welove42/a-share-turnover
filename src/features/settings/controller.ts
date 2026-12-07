@@ -21,7 +21,9 @@ const GROUPS = [
       'sectors.direction',
       'temperature.enabled',
       'temperature.statusBarMode',
-      'temperature.colorize'
+      'temperature.colorize',
+      'stocks.hkStatusBarVisibleUI',
+      'stocks.usStatusBarVisibleUI'
     ]
   },
   {
@@ -130,11 +132,13 @@ const LABELS = {
   'stocks.statusBarRotation': '底部 A 股行情轮播',
   'stocks.statusBarRotationGroup': '轮播分组',
   'stocks.statusBarRotationIntervalSeconds': '轮播间隔（秒）',
-  'stocks.hkStatusBarMode': '底部港股行情',
+  'stocks.hkStatusBarVisibleUI': '显示底部港股行情',
+  'stocks.hkStatusBarMode': '底部港股轮播方式',
   'stocks.hkStatusBarSymbol': '港股固定显示',
   'stocks.hkStatusBarGroup': '港股轮播分组',
   'stocks.hkStatusBarIntervalSeconds': '港股轮播间隔（秒）',
-  'stocks.usStatusBarMode': '底部美股行情',
+  'stocks.usStatusBarVisibleUI': '显示底部美股行情',
+  'stocks.usStatusBarMode': '底部美股轮播方式',
   'stocks.usStatusBarSymbol': '美股固定显示',
   'stocks.usStatusBarGroup': '美股轮播分组',
   'stocks.usStatusBarIntervalSeconds': '美股轮播间隔（秒）',
@@ -195,11 +199,13 @@ const HELP = {
     '可轮播全部 A 股自选或指定分组；关闭时显示手动选择的股票或指数。轮播复用现有行情，不增加请求。',
   'stocks.statusBarRotationGroup': '选择一个 A 股分组，包含未分组；分组为空时保留原底部行情。',
   'stocks.statusBarRotationIntervalSeconds': '每隔指定秒数切换一只 A 股自选，支持 1–300 秒。',
-  'stocks.hkStatusBarMode': '港股使用独立状态栏，可固定自选或轮播全部自选、指定分组；复用已有行情，不增加请求。',
+  'stocks.hkStatusBarVisibleUI': '控制港股独立状态栏的显示；隐藏后保留固定或轮播选择。',
+  'stocks.hkStatusBarMode': '可固定自选或轮播全部自选、指定分组；复用已有行情，不增加请求。',
   'stocks.hkStatusBarSymbol': '选择港股自选；自动选择会显示第一只自选。',
   'stocks.hkStatusBarGroup': '选择港股分组，包含未分组；分组为空时显示固定选择。',
   'stocks.hkStatusBarIntervalSeconds': '每隔指定秒数切换一只港股自选，支持 1–300 秒。',
-  'stocks.usStatusBarMode': '美股使用独立状态栏，可固定自选或轮播全部自选、指定分组；复用已有行情，不增加请求。',
+  'stocks.usStatusBarVisibleUI': '控制美股独立状态栏的显示；隐藏后保留固定或轮播选择。',
+  'stocks.usStatusBarMode': '可固定自选或轮播全部自选、指定分组；复用已有行情，不增加请求。',
   'stocks.usStatusBarSymbol': '选择美股自选；自动选择会显示第一只自选。',
   'stocks.usStatusBarGroup': '选择美股分组，包含未分组；分组为空时显示固定选择。',
   'stocks.usStatusBarIntervalSeconds': '每隔指定秒数切换一只美股自选，支持 1–300 秒。',
@@ -279,7 +285,12 @@ const STATUS_INTERVAL_MARKETS = {
   'stocks.hkStatusBarIntervalSeconds': 'hk',
   'stocks.usStatusBarIntervalSeconds': 'us'
 };
+// 展示开关只是旧模式值的视图，不额外保存一份可能互相冲突的布尔配置。
+const STATUS_VISIBILITY_MARKETS = { 'stocks.hkStatusBarVisibleUI': 'hk', 'stocks.usStatusBarVisibleUI': 'us' };
+const STATUS_MODE_MARKETS = { 'stocks.hkStatusBarMode': 'hk', 'stocks.usStatusBarMode': 'us' };
+const STATUS_DISPLAY_MODES = ['fixed', 'all', 'group'];
 function schema(key) {
+  if (Object.hasOwn(STATUS_VISIBILITY_MARKETS, key)) return { type: 'boolean', default: false };
   return properties['aShareTurnover.' + key];
 }
 function validate(key, value, read = (_key: string): any => undefined) {
@@ -297,6 +308,8 @@ function validate(key, value, read = (_key: string): any => undefined) {
   )
     throw new Error(`请输入 ${s.minimum}–${s.maximum} 之间的${s.type === 'integer' ? '整数' : '数值'}`);
   if (s.enum && !s.enum.includes(value)) throw new Error('请选择有效选项');
+  if (Object.hasOwn(STATUS_MODE_MARKETS, key) && !STATUS_DISPLAY_MODES.includes(value))
+    throw new Error('请选择有效的固定或轮播方式');
   if (COLOR_KEYS.has(key) && key !== 'stocks.colorMode') {
     value = value.trim();
     if (!HEX_COLOR.test(value)) throw new Error('请输入六位 HEX 颜色，例如 #f14c4c');
@@ -440,6 +453,8 @@ class SettingsController {
           const groupMarket = STATUS_GROUP_MARKETS[key];
           const symbolMarket = STATUS_SYMBOL_MARKETS[key];
           const intervalMarket = STATUS_INTERVAL_MARKETS[key];
+          const visibilityMarket = STATUS_VISIBILITY_MARKETS[key];
+          const modeMarket = STATUS_MODE_MARKETS[key];
           const rotationOptions = groupMarket
             ? (
                 this.stocks?.groupingFor?.(groupMarket)?.buckets() || [{ id: 'ungrouped', name: '未分组', symbols: [] }]
@@ -473,7 +488,7 @@ class SettingsController {
           }
           if (fixedValue && !fixedOptions.some((option) => option.value === fixedValue))
             fixedOptions.push({ value: fixedValue, label: `${fixedValue}（已不在自选，请重新选择）` });
-          const options =
+          const allOptions =
             key === 'stocks.statusBarSymbol'
               ? [...new Set(['sh000001', ...this.read('stocks.symbols')])].map((value) => ({
                   value,
@@ -490,6 +505,17 @@ class SettingsController {
                       value,
                       label: OPTIONS[key]?.[i] || (s.enumDescriptions || s.items?.enumDescriptions)?.[i] || value
                     }));
+          const options = modeMarket ? allOptions.filter((option) => STATUS_DISPLAY_MODES.includes(option.value)) : allOptions;
+          const currentMode = modeMarket ? this.read(key) : undefined;
+          const savedMode = modeMarket ? this.read(`stocks.${modeMarket}StatusBarLastMode`) : undefined;
+          const displayMode = modeMarket
+            ? this.stocks?.overseas?.statusDisplayMode?.(modeMarket) ||
+              (STATUS_DISPLAY_MODES.includes(currentMode)
+                ? currentMode
+                : STATUS_DISPLAY_MODES.includes(savedMode)
+                  ? savedMode
+                  : 'fixed')
+            : undefined;
           const isColor = COLOR_KEYS.has(key) && key !== 'stocks.colorMode';
           return {
             key,
@@ -509,7 +535,13 @@ class SettingsController {
             options,
             min: s.minimum,
             max: s.maximum,
-            value: symbolMarket ? fixedValue : this.read(key),
+            value: visibilityMarket
+              ? STATUS_DISPLAY_MODES.includes(this.read(`stocks.${visibilityMarket}StatusBarMode`))
+              : modeMarket
+                ? displayMode
+                : symbolMarket
+                  ? fixedValue
+                  : this.read(key),
             workspace: c?.workspaceValue !== undefined,
             visibleWhen: isColor
               ? { key: 'stocks.colorMode', value: 'custom' }
@@ -774,9 +806,11 @@ class SettingsController {
                 throw new Error('未知操作');
               await this.actions[message.action]();
             } else if (message.type === 'save' || message.type === 'reset') {
+              const visibilityMarket = STATUS_VISIBILITY_MARKETS[message.key];
+              const modeMarket = STATUS_MODE_MARKETS[message.key];
               const value = validate(
                 message.key,
-                message.type === 'reset' ? schema(message.key)?.default : message.value,
+                message.type === 'reset' ? (modeMarket ? 'fixed' : schema(message.key)?.default) : message.value,
                 (key) =>
                   Object.hasOwn(GROUP_MARKETS, key) && this.stocks
                     ? this.stocks.groupingFor(GROUP_MARKETS[key]).groups
@@ -784,7 +818,13 @@ class SettingsController {
                       ? this.stocks.overseas.symbols[STOCK_MARKETS[key]]
                       : this.read(key)
               );
-              if (message.key.startsWith('stocks.') && this.stocks) await this.stocks.updateSetting(message.key, value);
+              if (visibilityMarket || modeMarket) {
+                const overseas = this.stocks?.overseas;
+                if (!overseas) throw new Error('自选行情尚未就绪，请重试');
+                if (visibilityMarket) await overseas.setStatusVisibility(visibilityMarket, value);
+                else await overseas.setStatusDisplayMode(modeMarket, value);
+              } else if (message.key.startsWith('stocks.') && this.stocks)
+                await this.stocks.updateSetting(message.key, value);
               else {
                 const c = vscode.workspace.getConfiguration('aShareTurnover');
                 const target =

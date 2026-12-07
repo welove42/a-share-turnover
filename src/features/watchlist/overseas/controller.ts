@@ -24,7 +24,11 @@ interface OverseasPick extends vscode.QuickPickItem {
 }
 type UsDisplayMode = 'auto' | 'overnight' | 'pre' | 'regular' | 'post';
 type OverseasMarket = 'hk' | 'us';
-type OverseasStatusMode = 'off' | 'fixed' | 'all' | 'group';
+type OverseasStatusDisplayMode = 'fixed' | 'all' | 'group';
+type OverseasStatusMode = 'off' | OverseasStatusDisplayMode;
+function isStatusDisplayMode(value: unknown): value is OverseasStatusDisplayMode {
+  return value === 'fixed' || value === 'all' || value === 'group';
+}
 interface OverseasRotation {
   key: string;
   interval: number;
@@ -640,7 +644,7 @@ class OverseasWatchlist {
   private statusConfig(market: OverseasMarket) {
     const settings = this.parent.settings;
     const rawMode = settings.get(`stocks.${market}StatusBarMode`, 'off');
-    const mode: OverseasStatusMode = ['fixed', 'all', 'group'].includes(rawMode) ? rawMode : 'off';
+    const mode: OverseasStatusMode = isStatusDisplayMode(rawMode) ? rawMode : 'off';
     const rawSymbol = settings.get(`stocks.${market}StatusBarSymbol`, '');
     let symbol = '';
     try {
@@ -657,6 +661,39 @@ class OverseasWatchlist {
           ? Math.max(1, Math.min(300, Math.round(rawInterval)))
           : 5
     };
+  }
+  /** 隐藏时仍保留用户选择的固定或轮播方式，旧配置没有记录时默认固定。 */
+  statusDisplayMode(market: OverseasMarket): OverseasStatusDisplayMode {
+    const current = this.statusConfig(market).mode;
+    if (current !== 'off') return current;
+    const last = this.parent.settings.get(`stocks.${market}StatusBarLastMode`, 'fixed');
+    return isStatusDisplayMode(last) ? last : 'fixed';
+  }
+  async setStatusVisibility(market: OverseasMarket, visible: boolean): Promise<void> {
+    if ((market !== 'hk' && market !== 'us') || typeof visible !== 'boolean')
+      throw new Error('无效的港美股状态栏设置');
+    return this.parent.enqueueSettings(async () => {
+      if (this.parent.hidden || this.parent.disposed) return;
+      const mode = this.statusConfig(market).mode;
+      if ((mode !== 'off') === visible) return;
+      const entries = visible
+        ? [[`stocks.${market}StatusBarMode`, this.statusDisplayMode(market)]]
+        : [
+            [`stocks.${market}StatusBarLastMode`, mode],
+            [`stocks.${market}StatusBarMode`, 'off']
+          ];
+      await this.parent.writeSettings(entries, false);
+    });
+  }
+  async setStatusDisplayMode(market: OverseasMarket, mode: OverseasStatusDisplayMode): Promise<void> {
+    if ((market !== 'hk' && market !== 'us') || !isStatusDisplayMode(mode))
+      throw new Error('无效的港美股状态栏轮播方式');
+    return this.parent.enqueueSettings(async () => {
+      if (this.parent.hidden || this.parent.disposed) return;
+      const entries: [string, string][] = [[`stocks.${market}StatusBarLastMode`, mode]];
+      if (this.statusConfig(market).mode !== 'off') entries.push([`stocks.${market}StatusBarMode`, mode]);
+      await this.parent.writeSettings(entries, false);
+    });
   }
   private statusScope(market: OverseasMarket, config: ReturnType<OverseasWatchlist['statusConfig']>) {
     if (config.mode !== 'all' && config.mode !== 'group') return null;
@@ -840,6 +877,7 @@ class OverseasWatchlist {
         await this.parent.writeSettings(
           [
             [`stocks.${market}StatusBarSymbol`, selectedSymbol],
+            [`stocks.${market}StatusBarLastMode`, 'fixed'],
             [`stocks.${market}StatusBarMode`, 'fixed']
           ],
           false

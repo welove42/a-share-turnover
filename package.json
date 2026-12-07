@@ -643,6 +643,17 @@
           "scope": "application",
           "description": "独立显示港股行情；可固定一只自选，或轮播全部港股自选及指定分组。切换复用现有行情，不增加请求。"
         },
+        "aShareTurnover.stocks.hkStatusBarLastMode": {
+          "type": "string",
+          "enum": [
+            "fixed",
+            "all",
+            "group"
+          ],
+          "default": "fixed",
+          "scope": "application",
+          "description": "港股底部行情隐藏后恢复的固定或轮播方式，由插件设置自动维护。"
+        },
         "aShareTurnover.stocks.hkStatusBarSymbol": {
           "type": "string",
           "default": "",
@@ -680,6 +691,17 @@
           "default": "off",
           "scope": "application",
           "description": "独立显示美股行情；可固定一只自选，或轮播全部美股自选及指定分组。切换复用现有行情，不增加请求。"
+        },
+        "aShareTurnover.stocks.usStatusBarLastMode": {
+          "type": "string",
+          "enum": [
+            "fixed",
+            "all",
+            "group"
+          ],
+          "default": "fixed",
+          "scope": "application",
+          "description": "美股底部行情隐藏后恢复的固定或轮播方式，由插件设置自动维护。"
         },
         "aShareTurnover.stocks.usStatusBarSymbol": {
           "type": "string",

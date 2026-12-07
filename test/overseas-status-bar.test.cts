@@ -84,6 +84,136 @@ test('港美状态栏默认关闭；独立固定显示，行情时间、缓存�
   }
 });
 
+test('港美显示开关与轮播独立：隐藏保留模式，隐藏期间修改不会重新显示，也不产生请求', async () => {
+  const h = setup({
+    'aShareTurnover.stocks.hkSymbols': [HK1, HK2],
+    'aShareTurnover.stocks.hkGroups': [{ id: 'focus', name: '关注', symbols: [HK1, HK2] }],
+    'aShareTurnover.stocks.hkStatusBarMode': 'group',
+    'aShareTurnover.stocks.hkStatusBarGroup': 'focus',
+    'aShareTurnover.stocks.usSymbols': [US1, US2]
+  });
+  const { c } = h;
+  const { hk, us } = c.overseas.statusItems;
+  let redraws = 0;
+  c.onDidChangeTreeData(() => redraws++);
+  c.insights.decorate = () => { throw new Error('状态栏设置不得触发列表指标请求'); };
+  try {
+    c.overseas.renderStatusBars();
+    assert.equal(hk.visible, true);
+    assert.equal(us.visible, undefined);
+    assert.equal(c.overseas.statusDisplayMode('hk'), 'group');
+    assert.equal(c.overseas.statusDisplayMode('us'), 'fixed');
+
+    await c.overseas.setStatusVisibility('hk', false);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarLastMode'), 'group');
+    assert.equal(c.overseas.statusDisplayMode('hk'), 'group');
+    assert.equal(hk.visible, false);
+    await c.overseas.setStatusVisibility('hk', true);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'group');
+    assert.match(hk.tooltip.value, /关注/);
+    assert.equal(hk.visible, true);
+
+    await c.overseas.setStatusVisibility('hk', false);
+    await c.overseas.setStatusDisplayMode('hk', 'all');
+    assert.equal(hk.visible, false);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarLastMode'), 'all');
+    assert.equal(c.overseas.statusDisplayMode('hk'), 'all');
+    await c.overseas.setStatusVisibility('hk', true);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'all');
+    assert.match(hk.tooltip.value, /全部港股自选/);
+
+    // 独立市场互不干扰；首次显示默认固定，显示时修改轮播立即生效。
+    await c.overseas.setStatusVisibility('us', true);
+    assert.equal(h.values.get('aShareTurnover.stocks.usStatusBarMode'), 'fixed');
+    assert.equal(us.visible, true);
+    await c.overseas.setStatusDisplayMode('us', 'all');
+    assert.equal(h.values.get('aShareTurnover.stocks.usStatusBarMode'), 'all');
+    assert.equal(h.values.get('aShareTurnover.stocks.usStatusBarLastMode'), 'all');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'all');
+
+    // 连续操作以调用顺序串行执行，读取的是前一次保存的结果。
+    await Promise.all([
+      c.overseas.setStatusVisibility('hk', false),
+      c.overseas.setStatusDisplayMode('hk', 'group'),
+      c.overseas.setStatusVisibility('hk', true)
+    ]);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'group');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarLastMode'), 'group');
+    assert.match(hk.tooltip.value, /关注/);
+    assert.equal(redraws, 0);
+    assert.equal(h.requests(), 0);
+  } finally {
+    c.dispose();
+  }
+});
+
+test('旧配置、无效保存模式、本机回退、图钉与老板键保持状态栏选择一致', async () => {
+  const h = setup({
+    'aShareTurnover.stocks.hkSymbols': [HK1, HK2],
+    'aShareTurnover.stocks.hkStatusBarMode': 'all',
+    'aShareTurnover.stocks.usSymbols': [US1],
+    'aShareTurnover.stocks.usStatusBarMode': 'off',
+    'aShareTurnover.stocks.usStatusBarLastMode': 'invalid'
+  });
+  const { c } = h;
+  const { hk, us } = c.overseas.statusItems;
+  const getConfiguration = h.api.workspace.getConfiguration;
+  try {
+    c.overseas.renderStatusBars();
+    assert.equal(c.overseas.statusDisplayMode('hk'), 'all');
+    assert.equal(c.overseas.statusDisplayMode('us'), 'fixed');
+    await c.overseas.setStatusVisibility('us', true);
+    assert.equal(h.values.get('aShareTurnover.stocks.usStatusBarMode'), 'fixed');
+    assert.equal(us.visible, true);
+
+    // settings.json 暂时不可写时，隐藏和重新显示仍能从本机回退读取模式。
+    h.api.workspace.getConfiguration = (section) => {
+      const config = getConfiguration(section);
+      return {
+        ...config,
+        update: async (key, ...args) => {
+          if (section === 'aShareTurnover' && key.startsWith('stocks.hkStatusBar')) throw new Error('只读设置');
+          return config.update(key, ...args);
+        }
+      };
+    };
+    await c.overseas.setStatusVisibility('hk', false);
+    assert.equal(hk.visible, false);
+    assert.equal(c.overseas.statusDisplayMode('hk'), 'all');
+    await c.overseas.setStatusDisplayMode('hk', 'group');
+    assert.equal(c.overseas.statusDisplayMode('hk'), 'group');
+    await c.overseas.setStatusVisibility('hk', true);
+    assert.equal(hk.visible, true);
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarMode'], 'group');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarLastMode'], 'group');
+
+    // 老板键启用后，设置操作不能改变已保存状态。
+    c.hidden = true;
+    c.overseas.renderStatusBars();
+    await c.overseas.setStatusVisibility('hk', false);
+    await c.overseas.setStatusDisplayMode('hk', 'all');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarMode'], 'group');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarLastMode'], 'group');
+    c.hidden = false;
+    c.overseas.renderStatusBars();
+    assert.equal(hk.visible, true);
+
+    await c.overseas.setStatusVisibility('hk', false);
+    await c.overseas.selectStatus(c.overseas.element(HK2));
+    assert.equal(hk.visible, true);
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarMode'], 'fixed');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarLastMode'], 'fixed');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarSymbol'], HK2);
+    await assert.rejects(c.overseas.setStatusDisplayMode('hk', 'off'), /无效/);
+    assert.equal(h.requests(), 0);
+  } finally {
+    h.api.workspace.getConfiguration = getConfiguration;
+    c.dispose();
+  }
+});
+
 test('港美各自按间隔轮播分组和全部自选；排序、轮播与设置不会触发请求', async () => {
   const h = setup({
     'aShareTurnover.stocks.hkSymbols': [HK1, HK2, HK3],

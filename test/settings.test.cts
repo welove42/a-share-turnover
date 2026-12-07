@@ -53,10 +53,17 @@ test('设置页覆盖常用配置，复用标签，真实保存并响应外部�
   const { h, c, panel, send, GROUPS } = setup();
   try {
     assert.deepEqual(
-      GROUPS.flatMap((g) => g.keys).sort(),
+      GROUPS.flatMap((g) => g.keys)
+        .filter((k) => !['stocks.hkStatusBarVisibleUI', 'stocks.usStatusBarVisibleUI'].includes(k))
+        .sort(),
       Object.keys(manifest.contributes.configuration.properties)
         .map((k) => k.replace('aShareTurnover.', ''))
-        .filter((k) => !['news.enabled', 'sync.fundHoldings'].includes(k)) // 仅在 VS Code 高级设置保留的选项。
+        .filter((k) => ![
+          'news.enabled',
+          'sync.fundHoldings',
+          'stocks.hkStatusBarLastMode',
+          'stocks.usStatusBarLastMode'
+        ].includes(k)) // 高级设置和内部恢复模式不单独显示在插件设置页。
         .sort()
     );
     c.open();
@@ -183,7 +190,7 @@ test('A 股状态栏轮播默认关闭，模式与间隔可保存、校验和恢
   }
 });
 
-test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒绝跨市场选择', async () => {
+test('港美状态栏显示开关和轮播方式分属两个分类，隐藏时也能设置轮播', async () => {
   const h = harness({
     'aShareTurnover.stocks.hkSymbols': ['hk00700', 'hk00941'],
     'aShareTurnover.stocks.usSymbols': ['usAAPL', 'usTSLA'],
@@ -218,6 +225,11 @@ test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒�
       .model()
       .find((g) => g.id === 'stocks')
       .fields.find((f) => f.key === `stocks.${key}`);
+  const visibility = (market) =>
+    c
+      .model()
+      .find((g) => g.id === 'market')
+      .fields.find((f) => f.key === `stocks.${market}StatusBarVisibleUI`);
   try {
     for (const [market, symbol, otherSymbol, group, otherGroup] of [
       ['hk', 'hk00700', 'usAAPL', 'hk-focus', 'us-focus'],
@@ -231,10 +243,13 @@ test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒�
       const selected = field(symbolKey);
       const selectedGroup = field(groupKey);
       const interval = field(intervalKey);
-      assert.equal(mode.value, 'off');
+      const visible = visibility(market);
+      assert.equal(visible.type, 'boolean');
+      assert.equal(visible.value, false);
+      assert.equal(mode.value, 'fixed');
       assert.deepEqual(
         mode.options.map((o) => o.value),
-        ['off', 'fixed', 'all', 'group']
+        ['fixed', 'all', 'group']
       );
       assert.match(mode.help, /不增加请求/);
       assert.equal(selected.value, '');
@@ -253,6 +268,12 @@ test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒�
       assert.equal(interval.max, 300);
       assert.deepEqual(interval.visibleWhen, { key: `stocks.${modeKey}`, value: ['all', 'group'] });
       await send({ type: 'save', key: `stocks.${modeKey}`, value: 'group' });
+      assert.notEqual(h.values.get(`aShareTurnover.stocks.${modeKey}`), 'group');
+      assert.equal(h.values.get(`aShareTurnover.stocks.${market}StatusBarLastMode`), 'group');
+      assert.equal(visibility(market).value, false);
+      assert.equal(field(modeKey).value, 'group');
+      await send({ type: 'save', key: visible.key, value: true });
+      assert.equal(visibility(market).value, true);
       await send({ type: 'save', key: `stocks.${symbolKey}`, value: symbol });
       await send({ type: 'save', key: `stocks.${groupKey}`, value: group });
       await send({ type: 'save', key: `stocks.${intervalKey}`, value: 1 });
@@ -260,7 +281,13 @@ test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒�
       assert.equal(h.values.get(`aShareTurnover.stocks.${symbolKey}`), symbol);
       assert.equal(h.values.get(`aShareTurnover.stocks.${groupKey}`), group);
       assert.equal(h.values.get(`aShareTurnover.stocks.${intervalKey}`), 1);
+      await send({ type: 'save', key: visible.key, value: false });
+      assert.equal(visibility(market).value, false);
+      assert.equal(field(modeKey).value, 'group');
+      await send({ type: 'save', key: visible.key, value: true });
+      assert.equal(h.values.get(`aShareTurnover.stocks.${modeKey}`), 'group');
       for (const [key, value] of [
+        [modeKey, 'off'],
         [symbolKey, otherSymbol],
         [groupKey, otherGroup],
         [intervalKey, 0],
@@ -285,7 +312,11 @@ test('港美状态栏独立设置固定自选、轮播分组及间隔，并拒�
     await send({ type: 'reset', key: 'stocks.hkStatusBarSymbol' });
     assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarSymbol'), '');
     await send({ type: 'reset', key: 'stocks.hkStatusBarMode' });
-    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'fixed');
+    assert.equal(visibility('hk').value, true);
+    await send({ type: 'reset', key: 'stocks.hkStatusBarVisibleUI' });
+    assert.equal(visibility('hk').value, false);
+    assert.equal(field('hkStatusBarMode').value, 'fixed');
   } finally {
     c.dispose();
     stocks.dispose();

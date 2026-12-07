@@ -37,7 +37,7 @@ interface StockPick extends vscode.QuickPickItem {
 const WATCHLIST_MIME = 'application/vnd.code.tree.welove42.ashareturnover.watchlist';
 const OVERSEAS_STATUS_KEYS = new Set(
   ['hk', 'us'].flatMap((market) =>
-    ['Mode', 'Symbol', 'Group', 'IntervalSeconds'].map((field) => `stocks.${market}StatusBar${field}`)
+    ['Mode', 'LastMode', 'Symbol', 'Group', 'IntervalSeconds'].map((field) => `stocks.${market}StatusBar${field}`)
   )
 );
 const DEBUG_ITEMS = [

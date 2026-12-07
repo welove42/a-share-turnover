@@ -20,14 +20,15 @@ function quote(symbol, name, price, percent) {
   };
 }
 
-function setup() {
+function setup(configuration = {}) {
   const h = harness({
     'aShareTurnover.stocks.enabled': false,
     'aShareTurnover.stocks.symbols': ['sh600000'],
     'aShareTurnover.stocks.hkSymbols': ['hk00700', 'hk09988'],
     'aShareTurnover.stocks.usSymbols': ['usAAPL', 'usMSFT'],
     'aShareTurnover.stocks.hkGroups': [{ id: 'hk-focus', name: '港股观察', symbols: ['hk00700'] }],
-    'aShareTurnover.stocks.usGroups': [{ id: 'us-focus', name: '美股观察', symbols: ['usAAPL'] }]
+    'aShareTurnover.stocks.usGroups': [{ id: 'us-focus', name: '美股观察', symbols: ['usAAPL'] }],
+    ...configuration
   });
   const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
   let now = new Date('2026-11-28T10:00:00+08:00');
@@ -76,6 +77,267 @@ function setup() {
     }
   };
 }
+
+test('旧港美状态栏模式兼容拆分后的显示开关和轮播设置', async () => {
+  for (const mode of ['off', 'fixed', 'all', 'group']) {
+    const h = setup({
+      'aShareTurnover.stocks.hkStatusBarMode': mode,
+      'aShareTurnover.stocks.usStatusBarMode': mode,
+      'aShareTurnover.stocks.hkStatusBarGroup': 'hk-focus',
+      'aShareTurnover.stocks.usStatusBarGroup': 'us-focus'
+    });
+    const { c, calls } = h;
+    const { SettingsController } = h.load('../dist/features/settings/controller.js');
+    const settings = new SettingsController(h.context, { stocks: c, sources: [c] });
+    try {
+      c.publish(true);
+      const groups = settings.model();
+      const market = groups.find((item) => item.id === 'market');
+      const stocks = groups.find((item) => item.id === 'stocks');
+      for (const name of ['hk', 'us']) {
+        const visibleKey = `stocks.${name}StatusBarVisibleUI`;
+        const modeKey = `stocks.${name}StatusBarMode`;
+        const visible = market.fields.find((item) => item.key === visibleKey);
+        const display = stocks.fields.find((item) => item.key === modeKey);
+        assert.ok(visible, `${mode}: ${visibleKey} 应放在状态栏与市场`);
+        assert.ok(display, `${mode}: ${modeKey} 应放在自选与图表`);
+        assert.equal(stocks.fields.some((item) => item.key === visibleKey), false);
+        assert.equal(market.fields.some((item) => item.key === modeKey), false);
+        assert.deepEqual(display.options.map((option) => option.value), ['fixed', 'all', 'group']);
+        assert.equal(visible.value, mode !== 'off');
+        assert.equal(display.value, mode === 'off' ? 'fixed' : mode);
+        assert.equal(c.overseas.statusItems[name].visible === true, mode !== 'off');
+        assert.equal(h.values.get(`aShareTurnover.${modeKey}`), mode);
+      }
+      assert.deepEqual(calls, { a: 0, overseas: 0, extended: 0, history: 0 });
+    } finally {
+      settings.dispose();
+      c.dispose();
+    }
+  }
+});
+
+test('港美显示和轮播跨分类联动，隐藏保留模式且切换不会请求或重绘自选', async () => {
+  const h = setup({
+    'aShareTurnover.stocks.hkStatusBarMode': 'group',
+    'aShareTurnover.stocks.hkStatusBarGroup': 'hk-focus',
+    'aShareTurnover.stocks.hkStatusBarIntervalSeconds': 3,
+    'aShareTurnover.stocks.usStatusBarMode': 'all',
+    'aShareTurnover.stocks.usStatusBarGroup': 'us-focus',
+    'aShareTurnover.stocks.usStatusBarIntervalSeconds': 2
+  });
+  const { c, calls } = h;
+  const { SettingsController } = h.load('../dist/features/settings/controller.js');
+  const settings = new SettingsController(h.context, { stocks: c, sources: [c] });
+  h.setNow('2026-11-27T10:00:00+08:00');
+  const aSymbol = c.config.symbols[0];
+  c.quotes.set(aSymbol, quote(aSymbol, '浦发银行', 10, 1));
+  c.publish(true);
+  settings.open('market');
+  const panel = h.panels[0];
+  const token = panel.webview.html.match(/data-token="([a-f0-9]+)"/)[1];
+  panel.webview.receive.fire({ token, type: 'ready' });
+  const field = (key) =>
+    panel.webview.messages
+      .findLast((message) => message.type === 'state')
+      .groups.flatMap((group) => group.fields)
+      .find((item) => item.key === key);
+  const save = async (key, value) => {
+    panel.webview.receive.fire({ token, type: 'save', key, value });
+    await settings.queue;
+    assert.equal(panel.webview.messages.findLast((message) => message.type === 'result').ok, true, key);
+  };
+  let redraws = 0;
+  const paint = (element) => {
+    c.getTreeItem(element);
+    for (const child of c.getChildren(element)) paint(child);
+  };
+  const viewSubscription = c.onDidChangeTreeData((event) => {
+    for (const element of Array.isArray(event) ? event : [event]) {
+      redraws++;
+      if (element == null) for (const root of c.getChildren()) paint(root);
+      else paint(element);
+    }
+  });
+  try {
+    const { hk, us } = c.overseas.statusItems;
+    const aText = c.status.text;
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, true);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'group');
+    assert.equal(field('stocks.usStatusBarVisibleUI').value, true);
+    const usText = us.text;
+
+    // 关闭并重新开启时恢复同一分组、间隔和模式。
+    await save('stocks.hkStatusBarVisibleUI', false);
+    assert.equal(hk.visible, false);
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, false);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'group');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarLastMode'), 'group');
+    await save('stocks.hkStatusBarVisibleUI', true);
+    assert.equal(hk.visible, true);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'group');
+    assert.match(hk.tooltip.value, /港股观察，每 3 秒切换/);
+
+    // 隐藏期间选择另一个轮播模式不会重新显示，开启后才使用新模式。
+    await save('stocks.hkStatusBarVisibleUI', false);
+    await save('stocks.hkStatusBarMode', 'all');
+    assert.equal(hk.visible, false);
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, false);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'all');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarLastMode'), 'all');
+    await save('stocks.hkStatusBarVisibleUI', true);
+    assert.equal(hk.visible, true);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'all');
+    assert.match(hk.tooltip.value, /全部港股自选，每 3 秒切换/);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarGroup'), 'hk-focus');
+
+    // 原生设置仍可控制显示，且两项设置页的值同时更新。
+    await h.api.workspace.getConfiguration('aShareTurnover').update('stocks.hkStatusBarMode', 'off');
+    assert.equal(hk.visible, false);
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, false);
+    await h.api.workspace.getConfiguration('aShareTurnover').update('stocks.hkStatusBarMode', 'group');
+    assert.equal(hk.visible, true);
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, true);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'group');
+    assert.equal(us.visible, true);
+    assert.equal(us.text, usText);
+    assert.equal(c.status.text, aText);
+
+    // 美股也支持隐藏后变更分组轮播，且不会影响港股与 A 股。
+    await save('stocks.usStatusBarVisibleUI', false);
+    await save('stocks.usStatusBarMode', 'group');
+    assert.equal(us.visible, false);
+    assert.equal(field('stocks.usStatusBarMode').value, 'group');
+    await save('stocks.usStatusBarVisibleUI', true);
+    assert.equal(us.visible, true);
+    assert.match(us.tooltip.value, /美股观察，每 2 秒切换/);
+    assert.equal(hk.visible, true);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'group');
+    assert.equal(c.status.text, aText);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(redraws, 0);
+    assert.deepEqual(calls, { a: 0, overseas: 0, extended: 0, history: 0 });
+
+    c.emitter.fire(undefined);
+    assert.ok(redraws > 0);
+    assert.ok(calls.history > 0);
+  } finally {
+    viewSubscription.dispose();
+    settings.dispose();
+    c.dispose();
+  }
+});
+
+test('隐藏后重启仍可恢复所选分组轮播，港美互不影响', async () => {
+  const h = setup({
+    'aShareTurnover.stocks.hkStatusBarMode': 'group',
+    'aShareTurnover.stocks.hkStatusBarGroup': 'hk-focus',
+    'aShareTurnover.stocks.hkStatusBarIntervalSeconds': 7,
+    'aShareTurnover.stocks.usStatusBarMode': 'all'
+  });
+  const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
+  let restored;
+  let firstDisposed = false;
+  try {
+    h.c.publish(true);
+    await h.c.overseas.setStatusVisibility('hk', false);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarLastMode'), 'group');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'off');
+    h.c.dispose();
+    firstDisposed = true;
+
+    restored = new WatchlistController(h.context, {
+      now: () => new Date('2026-11-28T10:00:00+08:00'),
+      provider: { load: async () => { throw new Error('切换状态栏不应请求行情'); } },
+      insightsProvider: { load: async () => { throw new Error('切换状态栏不应请求历史'); } }
+    });
+    restored.publish(true);
+    assert.equal(restored.overseas.statusItems.hk.visible === true, false);
+    assert.equal(restored.overseas.statusItems.us.visible, true);
+    assert.equal(restored.overseas.statusDisplayMode('hk'), 'group');
+    await restored.overseas.setStatusVisibility('hk', true);
+    assert.equal(restored.overseas.statusItems.hk.visible, true);
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarMode'), 'group');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarGroup'), 'hk-focus');
+    assert.equal(h.values.get('aShareTurnover.stocks.hkStatusBarIntervalSeconds'), 7);
+    assert.match(restored.overseas.statusItems.hk.tooltip.value, /港股观察，每 7 秒切换/);
+    assert.equal(h.values.get('aShareTurnover.stocks.usStatusBarMode'), 'all');
+    assert.deepEqual(h.calls, { a: 0, overseas: 0, extended: 0, history: 0 });
+  } finally {
+    restored?.dispose();
+    if (!firstDisposed) h.c.dispose();
+  }
+});
+
+test('显示和轮播写入回退到本机时设置页仍同步，图钉可从隐藏切换到固定显示', async () => {
+  const h = setup({
+    'aShareTurnover.stocks.hkStatusBarMode': 'group',
+    'aShareTurnover.stocks.hkStatusBarGroup': 'hk-focus'
+  });
+  const { c, calls } = h;
+  const { SettingsController } = h.load('../dist/features/settings/controller.js');
+  const settings = new SettingsController(h.context, { stocks: c, sources: [c] });
+  c.publish(true);
+  settings.open('market');
+  const panel = h.panels[0];
+  const token = panel.webview.html.match(/data-token="([a-f0-9]+)"/)[1];
+  panel.webview.receive.fire({ token, type: 'ready' });
+  const field = (key) =>
+    panel.webview.messages
+      .findLast((message) => message.type === 'state')
+      .groups.flatMap((group) => group.fields)
+      .find((item) => item.key === key);
+  const save = async (key, value) => {
+    panel.webview.receive.fire({ token, type: 'save', key, value });
+    await settings.queue;
+    assert.equal(panel.webview.messages.findLast((message) => message.type === 'result').ok, true, key);
+  };
+  const getConfiguration = h.api.workspace.getConfiguration;
+  try {
+    h.api.workspace.getConfiguration = (section) => {
+      const config = getConfiguration(section);
+      return {
+        ...config,
+        update: async (key, ...args) => {
+          if (section === 'aShareTurnover' && key.startsWith('stocks.hkStatusBar'))
+            throw new Error('settings.json 不可写');
+          return config.update(key, ...args);
+        }
+      };
+    };
+    await save('stocks.hkStatusBarVisibleUI', false);
+    assert.equal(c.overseas.statusItems.hk.visible, false);
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, false);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'group');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarMode'], 'off');
+    await save('stocks.hkStatusBarMode', 'all');
+    assert.equal(c.overseas.statusItems.hk.visible, false);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'all');
+    assert.equal(h.store.get('stockSettingsFallback')['stocks.hkStatusBarLastMode'], 'all');
+
+    await c.overseas.selectStatus(c.overseas.element('hk09988'));
+    assert.equal(c.overseas.statusItems.hk.visible, true);
+    assert.equal(field('stocks.hkStatusBarVisibleUI').value, true);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'fixed');
+    assert.equal(field('stocks.hkStatusBarSymbol').value, 'hk09988');
+    assert.match(c.overseas.statusItems.hk.text, /阿里巴巴/);
+
+    h.api.workspace.getConfiguration = getConfiguration;
+    await save('stocks.hkStatusBarVisibleUI', false);
+    await save('stocks.hkStatusBarVisibleUI', true);
+    assert.equal(c.overseas.statusItems.hk.visible, true);
+    assert.equal(field('stocks.hkStatusBarMode').value, 'fixed');
+    assert.equal(Object.hasOwn(h.store.get('stockSettingsFallback'), 'stocks.hkStatusBarMode'), false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, { a: 0, overseas: 0, extended: 0, history: 0 });
+  } finally {
+    h.api.workspace.getConfiguration = getConfiguration;
+    settings.dispose();
+    c.dispose();
+  }
+});
 
 test('海外设置即时生效，独立于 A 股状态栏，也不产生行情或历史指标请求', async () => {
   const h = setup();
