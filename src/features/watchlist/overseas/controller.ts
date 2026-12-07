@@ -7,22 +7,61 @@ import { normalizeDate, timeToMinute } from '../../turnover/market';
 import { normalizeOverseas } from './symbols';
 import { parseMarketSuggestions } from '../search';
 import { StockGroups, normalizeGroups, UNGROUPED } from '../groups';
-import { UsExtendedProvider, usClock, validExtended } from './extended-session';
+import {
+  US_NIGHT_CALENDAR_START,
+  US_NIGHT_START_MINUTE,
+  UsExtendedProvider,
+  usClock,
+  validExtended
+} from './extended-session';
+import { shiftUsDate, usMarketDay } from './us-calendar';
 import { quoteVolume } from '../insights-data';
 
 interface OverseasPick extends vscode.QuickPickItem {
   symbol?: string;
   empty?: boolean;
 }
-type UsDisplayMode = 'auto' | 'pre' | 'regular' | 'post';
+type UsDisplayMode = 'auto' | 'overnight' | 'pre' | 'regular' | 'post';
 const US_DISPLAY_KEY = 'usDisplayMode';
 const US_DISPLAY_MODES: ReadonlyArray<{ mode: UsDisplayMode; label: string; detail: string }> = [
   { mode: 'auto', label: '自动', detail: '跟随美东交易时段，默认使用此模式。' },
   { mode: 'pre', label: '盘前', detail: '固定查看盘前报价；历史报价标明日期，没有数据时显示暂无。' },
   { mode: 'regular', label: '盘中', detail: '查看常规交易时段行情；尚未开盘时显示最近一次常规行情及日期。' },
-  { mode: 'post', label: '盘后', detail: '固定查看盘后报价；历史报价标明日期，没有数据时显示暂无。' }
+  { mode: 'post', label: '盘后', detail: '固定查看盘后报价；历史报价标明日期，没有数据时显示暂无。' },
+  { mode: 'overnight', label: '夜盘', detail: '固定查看夜盘报价；历史报价标明日期，没有数据时显示暂无。' }
 ];
-const US_PHASE_LABELS = { pre: '盘前', regular: '盘中', post: '盘后', closed: '休市' };
+const US_PHASE_LABELS = { overnight: '夜盘', pre: '盘前', regular: '盘中', post: '盘后', closed: '休市' };
+function unconfirmedUsNight(clock: ReturnType<typeof usClock>): boolean {
+  if (clock.phase !== 'closed' || (clock.minute >= 240 && clock.minute < US_NIGHT_START_MINUTE)) return false;
+  const tradingDate = clock.minute >= US_NIGHT_START_MINUTE ? shiftUsDate(clock.date, 1) : clock.date;
+  const day = usMarketDay(tradingDate);
+  return tradingDate >= US_NIGHT_CALENDAR_START && !day.covered && !day.closed;
+}
+function usPhaseKey(clock: Pick<ReturnType<typeof usClock>, 'date' | 'tradingDate' | 'phase' | 'minute'>): string {
+  const tradingDate = clock.tradingDate || clock.date;
+  // 20:00 的场外夜盘与 21:00 的交易所夜盘属于同一交易日；
+  // 交易所开盘时应重新检查一次，但跨午夜不应形成额外边界。
+  const beforeExchangeNight =
+    clock.phase === 'overnight' &&
+    tradingDate >= '2026-12-07' &&
+    clock.minute >= US_NIGHT_START_MINUTE &&
+    clock.minute < 1260;
+  return `${tradingDate}:${clock.phase}${beforeExchangeNight ? ':early' : ''}`;
+}
+function usClosingConfirmation(
+  clock: Pick<ReturnType<typeof usClock>, 'date' | 'phase' | 'minute' | 'earlyClose'>
+): boolean {
+  const closeMinute = clock.earlyClose ? 1020 : 1200;
+  return (
+    clock.phase === 'closed' &&
+    !usMarketDay(clock.date).closed &&
+    clock.minute >= closeMinute &&
+    clock.minute < closeMinute + 2
+  );
+}
+function shortQuoteTime(quote): string {
+  return `${quote.date.slice(5)} ${quote.timestamp.slice(8, 10)}:${quote.timestamp.slice(10, 12)}`;
+}
 function isUsDisplayMode(value: unknown): value is UsDisplayMode {
   return US_DISPLAY_MODES.some((item) => item.mode === value);
 }
@@ -110,6 +149,9 @@ function localClock(now, market) {
       : minute >= 570 && minute < 960);
   return {
     date: `${parts.year}-${parts.month}-${parts.day}`,
+    tradingDate: `${parts.year}-${parts.month}-${parts.day}`,
+    calendarCovered: true,
+    earlyClose: false,
     minute,
     polling,
     quotePolling: polling,
@@ -147,6 +189,11 @@ class OverseasWatchlist {
   declare extendedCached: Set<any>;
   declare extendedErrors: Map<any, any>;
   declare lastExtendedAttempt: number;
+  declare lastUsRegularAttempt: number;
+  declare overnightSchedule: Map<string, { failures: number; next: number }>;
+  declare pendingBoundary: Record<string, Promise<void> | undefined>;
+  declare regularCacheFingerprint: string;
+  declare extendedCacheFingerprint: string;
   declare usPhaseKey: string;
   declare usDisplayMode: UsDisplayMode;
   declare usHeaderSignature: string;
@@ -172,6 +219,7 @@ class OverseasWatchlist {
     this.generation = 0;
     const stored = parent.context.globalState.get('overseasQuotes', []);
     if (Array.isArray(stored)) for (const q of stored) if (this.validQuote(q)) this.quotes.set(q.symbol, q);
+    this.regularCacheFingerprint = JSON.stringify(Array.isArray(stored) ? stored : []);
     this.cached = new Set(this.quotes.keys());
     this.signatures = new Map();
     this.cacheWrite = Promise.resolve();
@@ -184,16 +232,21 @@ class OverseasWatchlist {
     this.extendedCached = new Set();
     this.extendedErrors = new Map();
     this.lastExtendedAttempt = -Infinity;
+    this.lastUsRegularAttempt = -Infinity;
+    this.overnightSchedule = new Map();
+    this.pendingBoundary = {};
     const extended = parent.context.globalState.get('usExtendedQuotes', []);
+    this.extendedCacheFingerprint = JSON.stringify(Array.isArray(extended) ? extended : []);
     if (Array.isArray(extended))
-      for (const q of extended.slice(0, 200))
+      for (const q of extended.slice(0, 300))
         if (validExtended(q, parent.now()) && this.symbols.us.includes(q.symbol)) {
           const slots = this.extended.get(q.symbol) || {};
           slots[q.phase] = q;
           this.extended.set(q.symbol, slots);
           this.extendedCached.add(q.symbol + ':' + q.phase);
         }
-    this.usPhaseKey = localClock(parent.now(), 'us').date + ':' + localClock(parent.now(), 'us').phase;
+    const clock = localClock(parent.now(), 'us');
+    this.usPhaseKey = usPhaseKey(clock);
     this.grouping = { hk: new StockGroups(parent, 'hk'), us: new StockGroups(parent, 'us') };
     this.usHeaderSignature = this.usModeDescription();
   }
@@ -244,10 +297,13 @@ class OverseasWatchlist {
     for (const c of Object.values(this.abort)) c?.abort();
     this.read();
     this.lastExtendedAttempt = -Infinity;
+    this.lastUsRegularAttempt = -Infinity;
+    this.overnightSchedule.clear();
     for (const symbol of this.extended.keys())
       if (!this.symbols.us.includes(symbol)) {
         this.extended.delete(symbol);
         this.extendedErrors.delete(symbol);
+        this.extendedCached.delete(symbol + ':overnight');
         this.extendedCached.delete(symbol + ':pre');
         this.extendedCached.delete(symbol + ':post');
       }
@@ -259,8 +315,10 @@ class OverseasWatchlist {
     if (this.usDisplayMode !== 'auto') return US_PHASE_LABELS[this.usDisplayMode];
     const now = this.parent.now(),
       clock = usClock(now);
+    if (unconfirmedUsNight(clock)) return '自动：夜盘待确认';
     const earlyClose =
       clock.phase === 'regular' &&
+      !clock.calendarCovered &&
       [...this.extended.values()].some(
         (slots) => slots.post?.earlyClose && slots.post.date === clock.date && validExtended(slots.post, now)
       );
@@ -328,12 +386,18 @@ class OverseasWatchlist {
         description: this.errors.has(symbol) ? '获取失败' : this.stale(symbol) ? '未更新' : ''
       };
     const now = this.parent.now(),
-      clock = localClock(now, 'us'),
+      clock = usClock(now),
       slots = this.extended.get(symbol) || {};
     const earlyClose =
-      slots.post?.earlyClose && slots.post.date === clock.date && clock.minute >= 780 && clock.minute < 1200;
+      !clock.calendarCovered &&
+      clock.phase === 'regular' &&
+      slots.post?.earlyClose &&
+      slots.post.date === clock.date &&
+      clock.minute >= 780 &&
+      clock.minute < 1200;
     const phase = earlyClose ? 'post' : clock.phase,
-      active = ['pre', 'post'].includes(phase);
+      active = ['overnight', 'pre', 'post'].includes(phase),
+      unknownNight = unconfirmedUsNight(clock);
     const automatic = this.usDisplayMode === 'auto';
     const requested = automatic ? phase : this.usDisplayMode;
     let extended = !automatic
@@ -345,28 +409,51 @@ class OverseasWatchlist {
         : clock.phase === 'closed' && slots.post?.timestamp > (regular?.timestamp || '')
           ? slots.post
           : null;
-    if (
-      extended &&
-      (!validExtended(extended, now) ||
-        (!automatic && extended.phase !== requested) ||
-        (automatic && active && extended.date !== clock.date))
-    )
-      extended = null;
     if (extended) {
+      // 夜盘跨越纽约午夜，但属于同一个交易日；旧盘前、盘后缓存没有 tradingDate 字段。
+      const tradingDate = extended.tradingDate || usClock(new Date(extended.epoch)).tradingDate || extended.date;
+      if (
+        !validExtended(extended, now) ||
+        (!automatic && extended.phase !== requested) ||
+        (automatic && active && tradingDate !== (clock.tradingDate || clock.date))
+      )
+        extended = null;
+    }
+    if (extended) {
+      const tradingDate = extended.tradingDate || usClock(new Date(extended.epoch)).tradingDate || extended.date;
+      const historical = !automatic && (extended.phase !== phase || tradingDate !== (clock.tradingDate || clock.date));
       const cached = this.extendedCached.has(symbol + ':' + extended.phase) || this.extendedErrors.has(symbol),
-        earlier = active && extended.phase === phase && now.getTime() - extended.epoch > 5 * 60000;
-      const stale = cached || earlier || extended.date !== clock.date;
-      const label = extended.phase === 'pre' ? '盘前' : '盘后';
+        earlier = !historical && active && extended.phase === phase && now.getTime() - extended.epoch > 5 * 60000;
+      const stale =
+        historical ||
+        cached ||
+        earlier ||
+        tradingDate !== (clock.tradingDate || clock.date) ||
+        (automatic && phase === 'closed');
+      const label = US_PHASE_LABELS[extended.phase];
       return {
         quote: extended,
         phase: extended.phase,
         stale,
         cached,
+        historical,
         error: this.extendedErrors.get(symbol),
         description:
           label +
-          (extended.date !== clock.date ? ' ' + extended.date.slice(5) : '') +
-          (cached ? ' · 缓存' : earlier ? ' · 较早报价' : '')
+          (historical
+            ? ' ' + shortQuoteTime(extended)
+            : extended.date !== clock.date
+              ? ' ' + extended.date.slice(5)
+              : '') +
+          (historical ? ' · 历史' : '') +
+          (cached
+            ? ' · 缓存'
+            : earlier
+              ? ' · 较早报价'
+              : automatic && phase === 'closed' && !unknownNight
+                ? ' · 休市'
+                : '') +
+          (unknownNight ? ' · 夜盘待确认' : '')
       };
     }
     // 手动模式不回退到别的时段，避免列表数字和用户选择的口径不一致。
@@ -379,23 +466,28 @@ class OverseasWatchlist {
         description: `暂无${US_PHASE_LABELS[requested]}行情`
       };
     const regularLabel = automatic ? '常规' : '盘中';
-    const regularDate =
-      typeof regular?.date === 'string' && regular.date !== clock.date ? ' ' + regular.date.slice(5) : '';
+    const regularHistorical = !automatic && regular && (phase !== 'regular' || regular.date !== clock.date);
+    const regularDate = regularHistorical
+      ? ' ' + shortQuoteTime(regular)
+      : typeof regular?.date === 'string' && (regular.date !== clock.date || phase === 'overnight' || unknownNight)
+        ? ' ' + regular.date.slice(5)
+        : '';
     return {
       quote: regular,
       phase: 'regular',
-      stale: this.stale(symbol),
+      stale: this.stale(symbol) || phase === 'overnight' || unknownNight || !!regularHistorical,
+      historical: !!regularHistorical,
       error: this.errors.get(symbol),
       description: !regular
-        ? `暂无${regularLabel}行情`
+        ? `暂无${regularLabel}行情` +
+          (automatic && phase === 'overnight' ? ' · 夜盘暂无' : automatic && unknownNight ? ' · 夜盘待确认' : '')
         : `${regularLabel}${regularDate}` +
           (automatic && active
-            ? ` · ${phase === 'pre' ? '盘前' : '盘后'}暂无`
-            : this.errors.has(symbol)
-              ? ' · 获取失败'
-              : this.cached.has(symbol)
-                ? ' · 缓存'
-                : '')
+            ? ` · ${US_PHASE_LABELS[phase]}暂无`
+            : automatic && unknownNight
+              ? ' · 夜盘待确认'
+              : (regularHistorical ? ' · 历史' : '') +
+                (this.errors.has(symbol) ? ' · 获取失败' : this.cached.has(symbol) ? ' · 缓存' : ''))
     };
   }
   displayQuotes(market) {
@@ -414,7 +506,7 @@ class OverseasWatchlist {
       item.tooltip =
         `点击行尾＋添加${label}；文件夹图标新建分组。拖动个股可排序或移动分组，拖回此标题进入未分组。` +
         (element.market === 'us'
-          ? `\n当前模式：${this.usModeDescription()}。点击行尾“切换时段”按钮选择自动、盘前、盘中或盘后，所有美股分组统一切换并记住选择。悬停个股可同时查看各时段。盘前/盘后涨跌均以对应常规收盘价为基准。`
+          ? `\n当前模式：${this.usModeDescription()}。点击行尾“切换时段”按钮选择自动、夜盘、盘前、盘中或盘后，所有美股分组统一切换并记住选择。悬停个股可同时查看各时段。夜盘、盘前和盘后涨跌以对应常规收盘价为基准。`
           : '');
       return item;
     }
@@ -424,6 +516,7 @@ class OverseasWatchlist {
     const name =
       q?.name ||
       this.quotes.get(element.symbol)?.name ||
+      this.extended.get(element.symbol)?.overnight?.name ||
       this.extended.get(element.symbol)?.pre?.name ||
       this.extended.get(element.symbol)?.post?.name ||
       element.symbol;
@@ -455,30 +548,38 @@ class OverseasWatchlist {
       if (!q) tip.appendText(`当前行：${display.description}。不会用其他时段的价格代替。\n`);
       tip.appendText(
         regular
-          ? `\n常规：${regular.priceText}　${percentText(regular.percent)}\n涨跌额：${signed(regular.delta, 3)}　昨收：${regular.previousClose}\n行情时间：${time(regular)}\n来源：腾讯行情${this.stale(element.symbol) ? '（历史/缓存，请核对时间）' : ''}\n`
+          ? `\n常规：${regular.priceText}　${percentText(regular.percent)}\n涨跌额：${signed(regular.delta, 3)}　昨收：${regular.previousClose}\n行情时间：${time(regular)}\n来源：腾讯行情${this.stale(element.symbol) || (display.phase === 'regular' && display.stale) ? '（历史/缓存，请核对时间）' : ''}\n`
           : '\n常规：暂无报价\n'
       );
-      for (const phase of ['pre', 'post']) {
+      for (const phase of ['overnight', 'pre', 'post']) {
         const quote = this.extended.get(element.symbol)?.[phase],
-          label = phase === 'pre' ? '盘前' : '盘后';
+          label = US_PHASE_LABELS[phase];
         if (quote && validExtended(quote, this.parent.now()))
           tip.appendText(
-            `\n${label}：${quote.priceText}　${percentText(quote.percent)}\n涨跌额：${signed(quote.delta, 3)}　常规收盘基准：${quote.basePrice}\n行情时间：${time(quote)}\n基准日期：${quote.regularTimestamp.slice(0, 4)}-${quote.regularTimestamp.slice(4, 6)}-${quote.regularTimestamp.slice(6, 8)}\n来源：${quote.source}${this.extendedCached.has(element.symbol + ':' + phase) || this.extendedErrors.has(element.symbol) ? '（缓存）' : ''}\n`
+            `\n${label}：${quote.priceText}　${percentText(quote.percent)}\n涨跌额：${signed(quote.delta, 3)}　常规收盘基准：${quote.basePrice}\n行情时间：${time(quote)}${phase === 'overnight' ? `\n所属交易日：${quote.tradingDate || usClock(new Date(quote.epoch)).tradingDate}` : ''}\n基准日期：${quote.regularTimestamp.slice(0, 4)}-${quote.regularTimestamp.slice(4, 6)}-${quote.regularTimestamp.slice(6, 8)}\n来源：${quote.source}${this.extendedCached.has(element.symbol + ':' + phase) || this.extendedErrors.has(element.symbol) ? '（缓存）' : ''}\n`
           );
         else tip.appendText(`\n${label}：暂无有效报价\n`);
       }
       if (q && display.phase !== 'regular' && stale)
         tip.appendText(
-          q.date !== usClock(this.parent.now()).date
-            ? '\n当前行是历史盘前/盘后报价，请核对行情日期。'
+          display.historical ||
+            (q.tradingDate || usClock(new Date(q.epoch)).tradingDate || q.date) !==
+              (usClock(this.parent.now()).tradingDate || usClock(this.parent.now()).date)
+            ? display.phase === 'overnight'
+              ? '\n当前行是历史夜盘报价，请核对行情日期。'
+              : '\n当前行是历史盘前/盘后报价，请核对行情日期。'
             : display.cached
               ? '\n当前行使用缓存，请核对行情时间。'
               : '\n当前行报价时间较早，可能尚无新成交，请核对行情时间。'
         );
       if (this.errors.has(element.symbol)) tip.appendText(`\n常规行情：${this.errors.get(element.symbol)}`);
       if (this.extendedErrors.has(element.symbol))
-        tip.appendText(`\n盘前/盘后行情：${this.extendedErrors.get(element.symbol)}`);
-      tip.appendText('\n公开行情可能延迟；盘前/盘后按源提供的收盘基准计算，可能含收盘修正，不等于常规时段涨跌幅。');
+        tip.appendText(`\n夜盘/盘前/盘后行情：${this.extendedErrors.get(element.symbol)}`);
+      if (unconfirmedUsNight(usClock(this.parent.now())))
+        tip.appendText('\n美国交易日历未覆盖当前日期，夜盘交易状态待确认。');
+      tip.appendText(
+        '\n公开行情可能延迟；夜盘、盘前/盘后按源提供的收盘基准计算，可能含收盘修正，不等于常规时段涨跌幅。'
+      );
     } else {
       tip.appendText(
         q
@@ -539,18 +640,28 @@ class OverseasWatchlist {
     for (const m of ['hk', 'us']) {
       this.publish(m);
       const clock = localClock(this.parent.now(), m),
-        key = clock.date + ':' + clock.phase,
+        key = m === 'us' ? usPhaseKey(clock) : (clock.tradingDate || clock.date) + ':' + clock.phase,
         boundary = m === 'us' && key !== this.usPhaseKey;
-      if (m === 'us') this.usPhaseKey = key;
-      if (
-        active &&
-        this.symbols[m].length &&
-        (((clock.quotePolling ?? clock.polling) && this.parent.now().getTime() - this.last[m] >= 10000) || boundary)
-      )
-        void this.refresh(m, false, boundary);
+      if (m === 'us') {
+        this.usPhaseKey = key;
+        if (boundary) this.overnightSchedule.clear();
+      }
+      // 休市跨日期只更新显示，普通或提前收盘后各最多确认一次。
+      const closingConfirmation = m === 'us' && usClosingConfirmation(clock);
+      const boundaryFetch = boundary && (clock.phase !== 'closed' || closingConfirmation);
+      const pollingDue =
+        (m !== 'us' || clock.phase !== 'closed') &&
+        (clock.quotePolling ?? clock.polling) &&
+        (m === 'us' && clock.phase === 'overnight'
+          ? this.symbols.us.some(
+              (symbol) => this.parent.now().getTime() >= (this.overnightSchedule.get(symbol)?.next ?? -Infinity)
+            )
+          : this.parent.now().getTime() - this.last[m] >= 10000);
+      if (active && this.symbols[m].length && (pollingDue || boundaryFetch))
+        void this.refresh(m, false, boundaryFetch, { fromTick: true });
     }
   }
-  async refresh(m, force = false, boundary = false) {
+  async refresh(m, force = false, boundary = false, options: { fromTick?: boolean; resume?: boolean } = {}) {
     if (
       this.parent.disposed ||
       this.parent.hidden ||
@@ -559,38 +670,102 @@ class OverseasWatchlist {
       !this.symbols[m].length
     )
       return;
+    if (m === 'us' && boundary && this.inflight[m]) {
+      // 阶段切换不能被上一阶段尚未结束的请求吞掉；结束后再按当前阶段补查一次。
+      if (!this.pendingBoundary[m]) {
+        const followup = this.inflight[m]!.then(async () => {
+          // 若有其他刷新先一步开始，允许重新排队，避免等待当前 Promise 自身。
+          if (this.pendingBoundary[m] === followup) delete this.pendingBoundary[m];
+          if (this.parent.disposed || this.parent.hidden || this.parent.paused || !this.parent.config.enabled) return;
+          const clock = usClock(this.parent.now());
+          if ((clock.phase !== 'closed' && clock.quotePolling) || usClosingConfirmation(clock))
+            await this.refresh(m, false, true, { fromTick: true });
+        }).finally(() => {
+          if (this.pendingBoundary[m] === followup) delete this.pendingBoundary[m];
+        });
+        this.pendingBoundary[m] = followup;
+      }
+      return this.pendingBoundary[m];
+    }
     if (this.inflight[m] && this.abort[m]?.signal.aborted)
-      return this.inflight[m].then(() => this.refresh(m, force, boundary));
+      return this.inflight[m].then(() => this.refresh(m, force, boundary, options));
     if (this.inflight[m]) return this.inflight[m];
     const symbols = [...this.symbols[m]],
       generation = this.generation,
-      abort = (this.abort[m] = new AbortController());
+      clock = localClock(this.parent.now(), m);
+    if (m === 'us') {
+      const key = usPhaseKey(clock);
+      if (key !== this.usPhaseKey) {
+        this.usPhaseKey = key;
+        this.overnightSchedule.clear();
+        boundary = true;
+      }
+    }
+    // 重启或恢复显示时优先使用休市缓存；显式刷新和交易结束确认仍可请求。
+    if (
+      m === 'us' &&
+      !force &&
+      !options.fromTick &&
+      clock.phase === 'closed' &&
+      symbols.every(
+        (s) =>
+          this.quotes.has(s) ||
+          (this.extended.get(s)?.post && validExtended(this.extended.get(s).post, this.parent.now()))
+      )
+    )
+      return;
+    const abort = (this.abort[m] = new AbortController());
     this.last[m] = this.parent.now().getTime();
     this.inflight[m] = (async () => {
       try {
-        const clock = localClock(this.parent.now(), 'us'),
+        const attemptedAt = this.parent.now().getTime(),
           early = this.symbols.us.some(
             (s) => this.extended.get(s)?.post?.earlyClose && this.extended.get(s).post.date === clock.date
           );
+        const dueSymbols =
+          m === 'us' && clock.phase === 'overnight'
+            ? symbols.filter(
+                (s) =>
+                  force ||
+                  boundary ||
+                  options.resume ||
+                  attemptedAt >= (this.overnightSchedule.get(s)?.next ?? -Infinity)
+              )
+            : symbols;
         const loadExtended =
           m === 'us' &&
-          (force ||
-            boundary ||
-            !Number.isFinite(this.lastExtendedAttempt) ||
-            ['pre', 'post'].includes(clock.phase) ||
-            early ||
-            this.parent.now().getTime() - this.lastExtendedAttempt >= 60000);
+          (clock.phase === 'overnight'
+            ? dueSymbols.length > 0
+            : force ||
+              boundary ||
+              !Number.isFinite(this.lastExtendedAttempt) ||
+              ['pre', 'post'].includes(clock.phase) ||
+              early ||
+              attemptedAt - this.lastExtendedAttempt >= 60000);
+        // 夜盘只需在启动、切换、显式刷新或常规价缺失/失败时拉取腾讯常规价。
+        // 常规价失败后最多每 5 分钟自动重试；其他时段沿用原有请求节奏。
+        const loadRegular =
+          m !== 'us' ||
+          clock.phase !== 'overnight' ||
+          force ||
+          boundary ||
+          !Number.isFinite(this.lastUsRegularAttempt) ||
+          (attemptedAt - this.lastUsRegularAttempt >= 300000 &&
+            symbols.some((s) => !this.quotes.has(s) || this.errors.has(s)));
         let extendedTask: Promise<{ quotes: Map<string, any>; errors: Map<string, string> } | null> =
           Promise.resolve(null);
         if (loadExtended) {
-          this.lastExtendedAttempt = this.parent.now().getTime();
-          extendedTask = this.extendedProvider.load(symbols, abort.signal, this.parent.now()).catch((error) => ({
+          this.lastExtendedAttempt = attemptedAt;
+          extendedTask = this.extendedProvider.load(dueSymbols, abort.signal, this.parent.now()).catch((error) => ({
             quotes: new Map(),
-            errors: new Map(symbols.map((s) => [s, error.message || '盘前盘后行情获取失败']))
+            errors: new Map(dueSymbols.map((s) => [s, error.message || '扩展行情获取失败']))
           }));
         }
         const batches: string[][] = [];
-        for (let i = 0; i < symbols.length; i += 50) batches.push(symbols.slice(i, i + 50));
+        if (loadRegular) {
+          if (m === 'us') this.lastUsRegularAttempt = attemptedAt;
+          for (let i = 0; i < symbols.length; i += 50) batches.push(symbols.slice(i, i + 50));
+        }
         const [results, extendedResult] = await Promise.all([
           Promise.all(
             batches.map(async (batch) => {
@@ -627,34 +802,85 @@ class OverseasWatchlist {
           }
         }
         if (extendedResult)
-          for (const symbol of symbols) {
+          for (const symbol of dueSymbols) {
             const q = extendedResult.quotes.get(symbol),
-              error = extendedResult.errors.get(symbol);
+              error = extendedResult.errors.get(symbol),
+              currentTime = this.parent.now(),
+              currentClock = usClock(currentTime),
+              valid = q && validExtended(q, currentTime);
             if (error) this.extendedErrors.set(symbol, error);
             else this.extendedErrors.delete(symbol);
-            if (!q)
-              for (const phase of ['pre', 'post'])
+            if (!valid) {
+              for (const phase of ['overnight', 'pre', 'post'])
                 if (this.extended.get(symbol)?.[phase]) this.extendedCached.add(symbol + ':' + phase);
-            if (!q || !validExtended(q, this.parent.now())) continue;
-            const slots = this.extended.get(symbol) || {};
-            if (slots[q.phase] && q.epoch < slots[q.phase].epoch) {
-              this.extendedErrors.set(symbol, '盘前盘后报价早于上次结果，保留原数据');
-              continue;
+              if (q && !error) this.extendedErrors.set(symbol, '扩展行情校验失败');
             }
-            slots[q.phase] = q;
-            this.extended.set(symbol, slots);
-            this.extendedCached.delete(symbol + ':' + q.phase);
+            if (
+              ['overnight', 'pre', 'post'].includes(currentClock.phase) &&
+              q?.phase !== currentClock.phase &&
+              this.extended.get(symbol)?.[currentClock.phase]
+            )
+              this.extendedCached.add(symbol + ':' + currentClock.phase);
+            let receivedCurrentNight = false;
+            if (valid) {
+              const slots = this.extended.get(symbol) || {};
+              if (slots[q.phase] && q.epoch < slots[q.phase].epoch) {
+                this.extendedErrors.set(symbol, '扩展报价早于上次结果，保留原数据');
+                this.extendedCached.add(symbol + ':' + q.phase);
+              } else {
+                slots[q.phase] = q;
+                this.extended.set(symbol, slots);
+                this.extendedCached.delete(symbol + ':' + q.phase);
+                receivedCurrentNight =
+                  q.phase === 'overnight' &&
+                  (q.tradingDate || usClock(new Date(q.epoch)).tradingDate) === currentClock.tradingDate;
+              }
+            }
+            if (
+              clock.phase === 'overnight' &&
+              currentClock.phase === 'overnight' &&
+              currentClock.tradingDate === clock.tradingDate
+            ) {
+              const previous = this.overnightSchedule.get(symbol),
+                failures = receivedCurrentNight ? 0 : (previous?.failures || 0) + 1,
+                age = receivedCurrentNight ? currentTime.getTime() - q.epoch : 0,
+                retry = receivedCurrentNight
+                  ? age <= 5 * 60000
+                    ? 10000
+                    : 60000
+                  : Math.min(300000, 60000 * 2 ** (failures - 1));
+              // 无新成交的较早报价并不证明接口故障；适度降低频率继续检查。
+              this.overnightSchedule.set(symbol, { failures, next: currentTime.getTime() + retry });
+            }
           }
         const saved = this.symbols.us
           .flatMap((s) => Object.values(this.extended.get(s) || {}))
           .filter((q) => validExtended(q, this.parent.now()));
-        this.cacheWrite = this.cacheWrite
-          .then(async () => {
-            await this.parent.context.globalState.update('overseasQuotes', [...this.quotes.values()]);
-            if (m === 'us') await this.parent.context.globalState.update('usExtendedQuotes', saved);
-          })
-          .catch(() => {});
-        await this.cacheWrite;
+        const regularFingerprint = JSON.stringify([...this.quotes.values()]);
+        const extendedFingerprint = JSON.stringify(saved);
+        const saveRegular = loadRegular && regularFingerprint !== this.regularCacheFingerprint;
+        const saveExtended = m === 'us' && extendedResult && extendedFingerprint !== this.extendedCacheFingerprint;
+        if (saveRegular || saveExtended) {
+          if (saveRegular) this.regularCacheFingerprint = regularFingerprint;
+          if (saveExtended) this.extendedCacheFingerprint = extendedFingerprint;
+          this.cacheWrite = this.cacheWrite
+            .then(async () => {
+              if (saveRegular)
+                try {
+                  await this.parent.context.globalState.update('overseasQuotes', JSON.parse(regularFingerprint));
+                } catch {
+                  if (this.regularCacheFingerprint === regularFingerprint) this.regularCacheFingerprint = '';
+                }
+              if (saveExtended)
+                try {
+                  await this.parent.context.globalState.update('usExtendedQuotes', JSON.parse(extendedFingerprint));
+                } catch {
+                  if (this.extendedCacheFingerprint === extendedFingerprint) this.extendedCacheFingerprint = '';
+                }
+            })
+            .catch(() => {});
+          await this.cacheWrite;
+        }
       } finally {
         delete this.inflight[m];
         delete this.abort[m];
@@ -663,8 +889,8 @@ class OverseasWatchlist {
     })();
     return this.inflight[m];
   }
-  refreshAll(force = false) {
-    return Promise.all(['hk', 'us'].map((m) => this.refresh(m, force)));
+  refreshAll(force = false, resume = false) {
+    return Promise.all(['hk', 'us'].map((m) => this.refresh(m, force, false, { resume })));
   }
   async add(element, groupId?: string) {
     const market = element?.market;

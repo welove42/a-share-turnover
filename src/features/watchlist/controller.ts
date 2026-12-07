@@ -1108,7 +1108,7 @@ class WatchlistController {
     if (!this.paused) {
       if (this.inflight) await this.inflight;
       await Promise.all(Object.values(this.overseas.inflight));
-      return Promise.all([this.refresh(), this.overseas.refreshAll()]);
+      return Promise.all([this.refresh(), this.overseas.refreshAll(false, true)]);
     }
   }
   setHidden(hidden) {
@@ -1126,7 +1126,7 @@ class WatchlistController {
       const pending = [this.inflight, ...Object.values(this.overseas.inflight)].filter(Boolean);
       void Promise.all(pending).then(() => {
         if (!this.disposed && !this.hidden && !this.paused && this.config.enabled)
-          return Promise.all([this.refresh(), this.overseas.refreshAll()]);
+          return Promise.all([this.refresh(), this.overseas.refreshAll(false, true)]);
       });
     }
   }

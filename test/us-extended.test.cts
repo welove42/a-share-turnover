@@ -95,7 +95,7 @@ test('美股标题选择盘中后立即显示常规行情和日期，选择持�
       assert.match(options.title, /美股.*切换时段/);
       assert.deepEqual(
         items.map((i) => i.mode),
-        ['auto', 'pre', 'regular', 'post']
+        ['auto', 'pre', 'regular', 'post', 'overnight']
       );
       assert.equal(items[0].description, '当前模式');
       return items.find((i) => i.mode === 'regular');
@@ -310,7 +310,7 @@ test('夏令时和冬令时正确换算，凌晨和20点边界不误当常规交
   assert.equal(usClock(new Date('2026-11-05T14:30:00Z')).phase, 'regular');
   assert.equal(usClock(new Date('2026-11-05T21:00:00Z')).phase, 'post');
   assert.equal(usClock(new Date('2026-11-06T01:00:00Z')).quotePolling, true);
-  assert.equal(usClock(new Date('2026-11-06T01:02:00Z')).quotePolling, false);
+  assert.equal(usClock(new Date('2026-11-06T01:02:00Z')).quotePolling, true);
   assert.equal(usClock(new Date('2026-11-07T15:00:00Z')).phase, 'closed');
 });
 test('盘后支持跨北京时间日期、跨年基准，以及美股提前收盘', () => {
@@ -428,8 +428,10 @@ test('常规开盘切回常规价，盘后切换；两类报价分开缓存，�
     const slots = c.overseas.extended.get('usAAPL');
     assert.equal(slots.pre.percent, 2);
     assert.equal(slots.post.percent, -3);
-    h.setNow('2026-11-06T08:00:00Z');
+    h.setNow('2026-11-06T00:30:00Z'); // 19:30 ET remains in post-market.
     assert.equal(c.overseas.displayInfo('usAAPL').phase, 'post');
+    h.setNow('2026-11-06T08:00:00Z'); // 03:00 ET may have overnight trading.
+    assert.match(c.overseas.displayInfo('usAAPL').description, /常规.*夜盘暂无/);
     h.setNow('2026-11-06T11:00:00Z');
     assert.match(c.overseas.displayInfo('usAAPL').description, /常规.*盘前暂无/);
   } finally {

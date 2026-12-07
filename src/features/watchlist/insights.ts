@@ -157,7 +157,7 @@ export class StockListInsights implements vscode.Disposable {
     const tip = item.tooltip;
     if (!(tip instanceof vscode.MarkdownString)) return item;
     if (!regular) {
-      tip.appendText('\n列表趋势和七日均量仅比较常规交易时段，盘前/盘后不混算。');
+      tip.appendText('\n列表趋势和七日均量仅比较常规交易时段，夜盘及盘前/盘后不混算。');
       return item;
     }
     if (q.price === null || q.price <= 0 || q.volume === 0) {

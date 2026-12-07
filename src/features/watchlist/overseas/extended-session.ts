@@ -1,8 +1,12 @@
-/** 美股扩展时段：按纽约时区解析盘前盘后，涨跌以对应常规收盘价计算。 */
+/** 美股扩展时段：按纽约时区解析行情，涨跌以对应常规收盘价计算。 */
 import { requestBuffer } from '../../../core/network/http';
 import { normalizeOverseas } from './symbols';
 import { normalizeDate, timeToMinute } from '../../turnover/market';
+import { previousUsTradingDay, shiftUsDate, usMarketDay } from './us-calendar';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+// 部分场外交易场所从美东 20:00 开始夜盘；NYSE Arca 从 21:00 开始。
+const US_NIGHT_START_MINUTE = 20 * 60;
+const US_NIGHT_CALENDAR_START = '2026-01-01';
 const clockFormat = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York',
   year: 'numeric',
@@ -21,24 +25,43 @@ const number = (value) =>
 function usClock(now) {
   const p = Object.fromEntries(clockFormat.formatToParts(now).map((p) => [p.type, p.value]));
   const minute = Number(p.hour) * 60 + Number(p.minute),
-    weekday = !['Sat', 'Sun'].includes(p.weekday);
-  const phase = !weekday
-    ? 'closed'
-    : minute >= 240 && minute < 570
-      ? 'pre'
-      : minute >= 570 && minute < 960
-        ? 'regular'
-        : minute >= 960 && minute < 1200
-          ? 'post'
-          : 'closed';
+    weekday = !['Sat', 'Sun'].includes(p.weekday),
+    date = `${p.year}-${p.month}-${p.day}`,
+    day = usMarketDay(date),
+    overnightDate = minute >= US_NIGHT_START_MINUTE ? shiftUsDate(date, 1) : date,
+    overnightDay = usMarketDay(overnightDate),
+    overnightWindow =
+      (minute >= US_NIGHT_START_MINUTE || minute < 240) && overnightDate >= US_NIGHT_CALENDAR_START,
+    // 仅表示可能存在场外或交易所夜盘；具体场所和成交仍由数据源确认。
+    overnight =
+      overnightWindow && overnightDay.covered && !overnightDay.closed,
+    regularEnd = day.earlyClose ? 780 : 960,
+    postEnd = day.earlyClose ? 1020 : 1200,
+    calendarDay = overnightWindow ? overnightDay : day;
+  const phase = overnight
+    ? 'overnight'
+    : day.closed
+      ? 'closed'
+      : minute >= 240 && minute < 570
+        ? 'pre'
+        : minute >= 570 && minute < regularEnd
+          ? 'regular'
+          : minute >= regularEnd && minute < postEnd
+            ? 'post'
+            : 'closed';
   return {
-    date: `${p.year}-${p.month}-${p.day}`,
+    date,
+    tradingDate: overnight ? overnightDate : date,
     timestamp: p.year + p.month + p.day + p.hour + p.minute + p.second,
     minute,
     weekday,
     phase,
+    earlyClose: day.earlyClose,
+    calendarCovered: calendarDay.covered,
+    calendarReason: calendarDay.covered ? calendarDay.reason : '休市日历未覆盖',
     polling: phase === 'regular',
-    quotePolling: weekday && minute >= 240 && minute < 1202
+    // 收盘后留两分钟确认一次收盘行情，避免其他休市时段反复请求。
+    quotePolling: phase !== 'closed' || (!day.closed && minute >= postEnd && minute < postEnd + 2)
   };
 }
 function parseTime(text, year) {
@@ -66,7 +89,7 @@ function parseTime(text, year) {
   const actual = usClock(new Date(epoch)),
     timestamp = (date + time).replace(/[-:]/g, '');
   // Validate calendar dates and the supplied EST/EDT offset against New York.
-  if (actual.timestamp !== timestamp || !actual.weekday) return null;
+  if (actual.timestamp !== timestamp) return null;
   return {
     epoch,
     date,
@@ -87,7 +110,7 @@ function validExtended(q, now = new Date()) {
     if (
       !q ||
       normalizeOverseas(q.symbol, 'us') !== q.symbol ||
-      !['pre', 'post'].includes(q.phase) ||
+      !['pre', 'post', 'overnight'].includes(q.phase) ||
       typeof q.name !== 'string' ||
       !q.name ||
       q.name.length > 100 ||
@@ -109,23 +132,46 @@ function validExtended(q, now = new Date()) {
     )
       return false;
     const clock = usClock(new Date(q.epoch));
+    const baseClock = usClock(new Date(q.baseEpoch));
     if (
       clock.timestamp !== q.timestamp ||
       clock.date !== q.date ||
-      !clock.weekday ||
+      (q.phase !== 'overnight' && !clock.weekday) ||
+      (q.tradingDate !== undefined && q.tradingDate !== clock.tradingDate) ||
       !/^\d{14}$/.test(q.regularTimestamp || '') ||
       !Number.isFinite(q.baseEpoch) ||
-      usClock(new Date(q.baseEpoch)).timestamp !== q.regularTimestamp ||
+      baseClock.timestamp !== q.regularTimestamp ||
+      !baseClock.weekday ||
       q.baseEpoch > q.epoch + (q.phase === 'post' ? 900000 : 0)
     )
       return false;
     normalizeDate(q.regularTimestamp.slice(0, 8));
     const regularMinute = timeToMinute(q.regularTimestamp.slice(8, 12));
     if (Number(q.regularTimestamp.slice(12)) > 59) return false;
+    if (q.phase === 'overnight') {
+      if (clock.phase !== 'overnight' || !clock.calendarCovered) return false;
+      // 周日晚间已经属于周一交易日；基准必须是上一常规交易日的收盘。
+      const previous = previousUsTradingDay(clock.tradingDate);
+      const regularDate = `${q.regularTimestamp.slice(0, 4)}-${q.regularTimestamp.slice(4, 6)}-${q.regularTimestamp.slice(6, 8)}`;
+      if (!previous || regularDate !== previous) return false;
+      const closeMinute = baseClock.earlyClose ? 780 : 960;
+      if (
+        !['extendedReference', 'regularQuote'].includes(q.baseSource) ||
+        number(q.baseSourceValue) !== q.basePrice ||
+        regularMinute < 570 ||
+        regularMinute > closeMinute + 15
+      )
+        return false;
+      // 普通报价并不一定是收盘价；仅其时间达到收盘时才允许作为回退。
+      // 扩展参考字段可独立作为基准，即使最后一笔常规成交早于收盘。
+      return q.baseSource === 'extendedReference' || regularMinute >= closeMinute;
+    }
     return q.phase === 'pre'
-      ? clock.minute >= 240 && clock.minute < 570 && q.regularTimestamp.slice(0, 8) < q.timestamp.slice(0, 8)
+      ? clock.phase === 'pre' && q.regularTimestamp.slice(0, 8) < q.timestamp.slice(0, 8)
       : clock.minute >= (q.earlyClose ? 780 : 960) &&
-          clock.minute <= 1200 &&
+          (!q.earlyClose || clock.earlyClose || !clock.calendarCovered) &&
+          clock.minute <= (clock.earlyClose ? 1020 : 1200) &&
+          !usMarketDay(clock.date).closed &&
           q.regularTimestamp.slice(0, 8) === q.timestamp.slice(0, 8) &&
           regularMinute >= 570 &&
           regularMinute <= 975;
@@ -186,26 +232,36 @@ function parseExtended(text, symbols, now = new Date()) {
           ? 'pre'
           : time.minute >= 780 && time.minute <= 1200 && time.date === regular.date
             ? 'post'
-            : null;
-      if (!phase) throw new Error('该报价不属于盘前或盘后时段');
+            : usClock(new Date(time.epoch)).phase === 'overnight'
+              ? 'overnight'
+              : null;
+      if (!phase) throw new Error('该报价不属于可识别的扩展交易时段');
       const price = number(f[21]),
         delta = number(f[23]),
         percent = number(f[22]);
-      // [35] is the extended session's closing reference; it may differ from
-      // the headline price [1] after closing-auction corrections (e.g. BRK.B).
-      const basePrice = [number(f[35]), number(f[1])].find(
-        (base) => base !== null && base > 0 && closeEnough(price, base, delta, percent)
-      );
+      // Existing pre/post observations suggest [35] carries an independent
+      // reference; [1] is the regular headline price. Overnight coverage and
+      // field semantics are not guaranteed by the provider.
+      const base = [
+        { source: 'extendedReference', value: f[35] },
+        { source: 'regularQuote', value: f[1] }
+      ].find(({ value }) => {
+        const candidate = number(value);
+        return candidate !== null && candidate > 0 && closeEnough(price, candidate, delta, percent);
+      });
       const quote = {
         symbol,
         name: f[0].slice(0, 100),
         phase,
         price,
         priceText: f[21].replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1'),
-        basePrice,
+        basePrice: number(base?.value),
+        baseSource: base?.source,
+        baseSourceValue: base?.value,
         delta,
         percent,
         date: time.date,
+        tradingDate: usClock(new Date(time.epoch)).tradingDate,
         timestamp: time.timestamp,
         timePrecision: time.precision,
         epoch: time.epoch,
@@ -215,7 +271,7 @@ function parseExtended(text, symbols, now = new Date()) {
         earlyClose: phase === 'post' && time.minute < 960,
         source: '新浪财经'
       };
-      if (!validExtended(quote, now)) throw new Error('盘前盘后报价或涨跌基准不一致');
+      if (!validExtended(quote, now)) throw new Error('扩展行情报价或收盘基准无法确认');
       quotes.set(symbol, quote);
     } catch (error) {
       errors.set(symbol, error.message);
@@ -260,4 +316,13 @@ class UsExtendedProvider {
     return { quotes, errors, unavailable };
   }
 }
-export { UsExtendedProvider, usClock, parseTime, parseExtended, validExtended, sinaCode };
+export {
+  US_NIGHT_START_MINUTE,
+  US_NIGHT_CALENDAR_START,
+  UsExtendedProvider,
+  usClock,
+  parseTime,
+  parseExtended,
+  validExtended,
+  sinaCode
+};

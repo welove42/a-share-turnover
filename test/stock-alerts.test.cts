@@ -64,6 +64,34 @@ function pushLimit(s, price, seconds = 0, extra = {}) {
   s.c.check([limitQuote(price, seconds, extra)], 'a');
 }
 
+test('美股夜盘不改变原有7%提醒：夜盘不提醒，常规盘仍可提醒', async () => {
+  const s = setup('always');
+  let calls = 0;
+  s.stocks.config.symbols = [];
+  s.stocks.overseas.symbols.hk = [];
+  s.stocks.overseas.symbols.us = ['usAAPL'];
+  s.stocks.overseas.request = async () => {
+    calls++;
+    return '';
+  };
+  try {
+    s.setNow('2026-12-07T02:10:00Z'); // 周日 21:10 美东时间，属于周一夜盘
+    s.c.check([{ symbol: 'usAAPL', name: '苹果', percent: 8, date: '2026-12-06', timestamp: '20261206211000' }], 'us');
+    assert.equal(s.notices.length, 0);
+    s.c.setHidden(true);
+    await s.c.tick();
+    assert.equal(calls, 0);
+
+    s.c.setHidden(false);
+    s.setNow('2026-12-07T14:35:00Z'); // 周一 09:35 美东时间
+    s.c.check([{ symbol: 'usAAPL', name: '苹果', percent: 8, date: '2026-12-07', timestamp: '20261207093500' }], 'us');
+    assert.equal(s.notices.length, 1);
+    assert.match(s.notices[0], /苹果.*上涨/);
+  } finally {
+    s.c.dispose();
+  }
+});
+
 test('涨跌停与7%同次合并，四类事件分别每日去重，重启不回放炸板', async () => {
   const s = setup();
   try {
