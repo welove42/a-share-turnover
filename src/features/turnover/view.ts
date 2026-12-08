@@ -23,22 +23,32 @@ function quoteClock(timestamp) {
 function view(snapshot, state, config, clock, now = new Date()) {
   const phase = PHASE_LABELS[clock.phase];
   const mode = config.comparisonMode === 'previousDay' ? 'previousDay' : 'sameTime';
-  const comparison = snapshot?.[mode];
+  // Do not overwrite the persisted quote: temperature and other consumers
+  // still need its actual date, while the new trading day starts at zero.
+  const dailyReset = Boolean(snapshot && snapshot.date !== clock.date && clock.phase !== 'closed' && clock.minute >= 540);
+  const openingStarted = clock.minute >= 565;
+  const displayedSnapshot = dailyReset ? null : snapshot;
+  const comparison = displayedSnapshot?.[mode];
   const basis = mode === 'previousDay' ? '较昨全天 ' : '';
   let lagging = false;
-  if (snapshot && clock.phase === 'trading' && snapshot.date === clock.date) {
-    lagging = snapshot.markets.some(
+  if (displayedSnapshot && clock.phase === 'trading' && displayedSnapshot.date === clock.date) {
+    lagging = displayedSnapshot.markets.some(
       (market) => tradingMinute(clock.minute) - tradingMinute(timeToMinute(market.timestamp.slice(8, 12))) > 2
     );
   }
-  const cached = state.cached || (snapshot && now.getTime() - Date.parse(snapshot.fetchedAt) > 90000 && clock.polling);
-  const staleDay = snapshot && snapshot.date !== clock.date;
+  const cached =
+    !dailyReset &&
+    (state.cached ||
+      (displayedSnapshot && now.getTime() - Date.parse(displayedSnapshot.fetchedAt) > 90000 && clock.polling));
+  const staleDay = displayedSnapshot && displayedSnapshot.date !== clock.date;
   const problem = state.error || lagging || cached;
-  const suffix = state.paused ? '已暂停' : problem ? '行情未更新' : phase;
-  const statusTag = state.paused || problem ? ` · ${suffix}` : '';
-  const prefix = state.busy && !snapshot ? '$(sync~spin) ' : problem || staleDay ? '$(warning) ' : '';
-  const text = snapshot
-    ? `${prefix}成交量 ${money(snapshot.amount)} | ${basis}${describeChange(comparison, config.showDifferenceAmount)}${statusTag}`
+  const suffix = state.paused ? '已暂停' : problem ? '行情未更新' : dailyReset ? '等待今日行情' : phase;
+  const statusTag = state.paused || problem || dailyReset ? ` · ${suffix}` : '';
+  const prefix = state.busy && !displayedSnapshot ? '$(sync~spin) ' : problem || staleDay ? '$(warning) ' : '';
+  const text = dailyReset
+    ? `${prefix}成交量 ${openingStarted ? '待获取' : '0.00亿'} | 比较待更新${statusTag}`
+    : displayedSnapshot
+    ? `${prefix}成交量 ${money(displayedSnapshot.amount)} | ${basis}${describeChange(comparison, config.showDifferenceAmount)}${statusTag}`
     : `${prefix}成交量 ${state.error ? '获取失败，点击重试' : state.paused ? '已暂停' : '等待行情'}`;
   const lines = [
     '**沪深 A 股成交额**',
@@ -48,7 +58,16 @@ function view(snapshot, state, config, clock, now = new Date()) {
     `状态：${suffix}；北京时间日期 ${clock.date}。`,
     ''
   ];
-  if (snapshot) {
+  if (dailyReset) {
+    lines.push(
+      openingStarted
+        ? '今日成交额尚未获取；取得有效行情后自动更新。'
+        : '交易日 09:00 已清零显示；0.00亿是等待今日行情的占位值，取得有效行情后自动更新。',
+      '',
+      `上次缓存行情：${snapshot.date}，累计 ${money(snapshot.amount)}元。`,
+      ''
+    );
+  } else if (snapshot) {
     lines.push(
       `行情日期：**${snapshot.date}**${staleDay ? '（最近交易日，非今日行情）' : ''}。`,
       '',
@@ -82,7 +101,8 @@ function view(snapshot, state, config, clock, now = new Date()) {
     );
     if (snapshot.warning) lines.push(`提示：${snapshot.warning}。`, '');
   }
-  if (state.error) lines.push(`请求失败：${state.error}。显示内容为上次成功数据。`, '');
+  if (state.error)
+    lines.push(`请求失败：${state.error}。${dailyReset ? '今日成交额尚未获取。' : '显示内容为上次成功数据。'}`, '');
   if (lagging) lines.push('行情时间落后超过两个交易分钟，请核对行情源状态。', '');
   if (cached) lines.push('当前显示缓存，等待新行情。', '');
   if (!clock.date.startsWith('2026-'))
@@ -109,7 +129,7 @@ function view(snapshot, state, config, clock, now = new Date()) {
     );
   }
   const color = stockStatusColor(direction, config.stockColors || { mode: 'redUpGreenDown' });
-  const accessibility = `${text.replace(/\$\([^)]+\)\s*/g, '')}。统计沪深A股成交额；比较口径：${mode === 'sameTime' ? '昨日同刻' : '昨日全天'}；状态：${suffix}${snapshot ? `；行情日期：${snapshot.date}` : ''}。`;
+  const accessibility = `${text.replace(/\$\([^)]+\)\s*/g, '')}。统计沪深A股成交额；比较口径：${mode === 'sameTime' ? '昨日同刻' : '昨日全天'}；状态：${suffix}${dailyReset ? `；今日成交额等待更新，上次行情日期：${snapshot.date}` : snapshot ? `；行情日期：${snapshot.date}` : ''}。`;
   return { text, markdown: lines.join('\n'), color, accessibility };
 }
 

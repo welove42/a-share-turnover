@@ -37,15 +37,58 @@ test('全天口径明确标注，使用全天的差额与百分比', () => {
   assert.match(result.text, /较昨全天 缩量 33\.33% \(-200\.00亿\)/);
 });
 
-test('过期缓存、断网及上个交易日不会伪装成今天实时数据', () => {
+test('交易日9点后旧快照不再显示为当前成交额，出错时保留未更新提示', () => {
   const s = snapshot();
   const tomorrow = new Date('2026-10-27T10:30:30+08:00');
   const result = view(s, { cached: true, error: '网络断开' }, config, session(tomorrow), tomorrow);
-  assert.match(result.text, /\$\(warning\) 成交量 400\.00亿/);
-  assert.doesNotMatch(result.text, /10-26/);
+  assert.match(result.text, /成交量 待获取/);
+  assert.match(result.text, /比较待更新/);
+  assert.doesNotMatch(result.text, /成交量 (?:400\.00|0\.00)亿|放量|缩量/);
   assert.match(result.text, /行情未更新/);
-  assert.match(result.markdown, /非今日行情/);
-  assert.match(result.markdown, /上次成功数据/);
+  assert.match(result.accessibility, /成交量 待获取/);
+});
+
+test('交易日9点清零旧成交额，9点25分起等待今日行情，休市保留最近行情', () => {
+  const s = snapshot();
+  const at = (time, closedDates = [], mode = 'sameTime') => {
+    const now = new Date(time);
+    return view(s, {}, { ...config, comparisonMode: mode }, session(now, closedDates), now);
+  };
+
+  assert.match(at('2026-10-27T08:59:59+08:00').text, /成交量 400\.00亿/);
+  for (const time of ['09:00:00', '09:24:59']) {
+    for (const mode of ['sameTime', 'previousDay']) {
+      const result = at(`2026-10-27T${time}+08:00`, [], mode);
+      assert.match(result.text, /成交量 0\.00亿/, `${time} ${mode}`);
+      assert.match(result.text, /比较待更新/, `${time} ${mode}`);
+      assert.doesNotMatch(result.text, /400\.00亿|放量|缩量/, `${time} ${mode}`);
+    }
+  }
+  for (const time of ['09:25:00', '09:25:10', '10:30:00']) {
+    for (const mode of ['sameTime', 'previousDay']) {
+      const result = at(`2026-10-27T${time}+08:00`, [], mode);
+      assert.match(result.text, /成交量 待获取/, `${time} ${mode}`);
+      assert.match(result.text, /比较待更新/, `${time} ${mode}`);
+      assert.doesNotMatch(result.text, /成交量 (?:400\.00|0\.00)亿|放量|缩量/, `${time} ${mode}`);
+    }
+  }
+  assert.match(at('2026-10-31T09:00:00+08:00').text, /成交量 400\.00亿/);
+  assert.match(at('2026-10-27T09:00:00+08:00', ['2026-10-27']).text, /成交量 400\.00亿/);
+});
+
+test('交易日已有当日成交额时保留真实数据，无快照不凭空构造零成交', () => {
+  const now = new Date('2026-10-27T09:25:00+08:00');
+  const value = snapshot();
+  value.date = '2026-10-27';
+  value.amount = 12e8;
+  value.sameTime = null;
+  value.previousDay = null;
+  value.markets.forEach((market) => {
+    market.timestamp = '20261027092500';
+  });
+  assert.match(view(value, {}, config, session(now), now).text, /成交量 12\.00亿/);
+  assert.doesNotMatch(view(null, {}, config, session(now), now).text, /0\.00亿/);
+  assert.match(view(null, { error: '超时' }, config, session(now), now).text, /点击重试/);
 });
 
 test('分时缺失显示比较待更新，不伪装成全天比较', () => {

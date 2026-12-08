@@ -585,6 +585,131 @@ test('成交额和市场温度只确认一次收盘，跨日和盘外恢复显�
   }
 });
 
+test('交易日9点清零旧成交额，09:25后失败和重启显示待获取，成功后恢复', async () => {
+  let calls = 0,
+    fail = true;
+  const {
+    controller: c,
+    setNow,
+    store
+  } = setup(async () => {
+    calls++;
+    if (calls === 1) return snapshot();
+    if (fail) throw new Error('开盘行情暂不可用');
+    return openingSnapshot(calls === 4 ? '2026-10-27T09:25:10+08:00' : '2026-10-27T09:30:00+08:00');
+  });
+  let restored;
+  try {
+    setNow('2026-10-26T14:59:55+08:00');
+    await c.refresh();
+    const saved = store.get('snapshot');
+    assert.equal(saved.date, '2026-10-26');
+
+    setNow('2026-10-27T08:59:59+08:00');
+    await c.tick();
+    assert.match(c.item.text, /成交量 400\.00亿/);
+    assert.equal(calls, 1);
+
+    setNow('2026-10-27T09:00:00+08:00');
+    await c.tick();
+    assert.match(c.item.text, /成交量 0\.00亿/);
+    assert.match(c.item.text, /比较待更新/);
+    assert.doesNotMatch(c.item.text, /400\.00亿|放量|缩量/);
+    assert.equal(calls, 1, '清零只改变本地显示，不请求行情');
+    assert.equal(c.snapshot, saved, '不能伪造新的行情快照');
+    assert.equal(store.get('snapshot'), saved, '不能覆盖持久化的昨日真实快照');
+
+    c.setHidden(true);
+    assert.equal(c.item.visible, false);
+    c.setHidden(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(c.item.text, /成交量 0\.00亿/);
+    await c.togglePause();
+    assert.match(c.item.text, /成交量 0\.00亿/);
+    assert.match(c.item.text, /已暂停/);
+    await c.togglePause();
+    assert.equal(calls, 1, '老板键和恢复自动刷新均不能导致盘外请求');
+
+    setNow('2026-10-27T09:01:00+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    assert.equal(restored.snapshot, saved);
+    assert.match(restored.item.text, /成交量 0\.00亿/);
+    assert.equal(calls, 1, '重启时显示清零，但不请求或改写缓存');
+    assert.equal(store.get('snapshot'), saved);
+    restored.dispose();
+
+    setNow('2026-10-27T09:24:59+08:00');
+    await c.tick();
+    assert.equal(calls, 1);
+    setNow('2026-10-27T09:25:00+08:00');
+    await c.tick();
+    assert.equal(calls, 2);
+    assert.match(c.item.text, /成交量 待获取/);
+    assert.match(c.item.text, /比较待更新/);
+    assert.doesNotMatch(c.item.text, /成交量 (?:400\.00|0\.00)亿/);
+    assert.match(c.item.text, /行情未更新/);
+    assert.equal(store.get('snapshot'), saved, '失败保留原始缓存，不能显示其为今天成交额');
+
+    setNow('2026-10-27T09:25:05+08:00');
+    restored = new TurnoverController(c.context, c.provider, c.now);
+    restored.start();
+    await restored.inflight;
+    assert.equal(calls, 3, '开盘后重启可重新请求当日行情');
+    assert.match(restored.item.text, /成交量 待获取/);
+    assert.match(restored.item.text, /比较待更新/);
+    assert.match(restored.item.text, /行情未更新/);
+    assert.doesNotMatch(restored.item.text, /成交量 (?:400\.00|0\.00)亿/);
+    assert.equal(store.get('snapshot'), saved);
+    restored.dispose();
+
+    setNow('2026-10-27T09:25:09+08:00');
+    await c.tick();
+    assert.equal(calls, 3);
+    assert.match(c.item.text, /成交量 待获取/);
+    fail = false;
+    setNow('2026-10-27T09:25:10+08:00');
+    await c.tick();
+    assert.equal(calls, 4);
+    assert.match(c.item.text, /成交量 1\.00亿/);
+    assert.doesNotMatch(c.item.text, /行情未更新|等待今日行情/);
+    assert.equal(store.get('snapshot').date, '2026-10-27');
+    setNow('2026-10-27T09:29:59+08:00');
+    await c.tick();
+    assert.equal(calls, 4, '有效开盘行情只获取一次');
+    setNow('2026-10-27T09:30:00+08:00');
+    await c.tick();
+    assert.equal(calls, 5);
+    setNow('2026-10-27T09:30:10+08:00');
+    await c.tick();
+    assert.equal(calls, 6, '09:30后恢复每10秒刷新');
+  } finally {
+    restored?.dispose();
+    c.dispose();
+  }
+});
+
+test('周末和自定义休市日的9点保留旧成交额且不自动请求', async () => {
+  let calls = 0;
+  configValues.additionalClosedDates = ['2026-10-27'];
+  const { controller: c, setNow } = setup(async () => {
+    calls++;
+    return snapshot();
+  });
+  try {
+    c.snapshot = snapshot();
+    for (const time of ['2026-10-27T09:00:00+08:00', '2026-10-31T09:00:00+08:00']) {
+      setNow(time);
+      await c.tick();
+      assert.match(c.item.text, /成交量 400\.00亿/, time);
+      assert.equal(calls, 0, time);
+    }
+  } finally {
+    delete configValues.additionalClosedDates;
+    c.dispose();
+  }
+});
+
 test('09:25取得一次有效成交额后停止请求，09:30恢复每10秒刷新', async () => {
   let calls = 0;
   const { controller: c, setNow } = setup(async () => {
