@@ -197,13 +197,13 @@ test('午休重启展示当天缓存温度和时间，失败仍保留，新行�
   try {
     setNow('2026-10-26T11:29:09+08:00');
     await c.refresh();
-    assert.match(c.temperatureItem.text, /温度 65/);
+    assert.match(c.temperatureItem.text, /65℃/);
     assert.doesNotMatch(c.temperatureItem.text, /缓存/);
     setNow('2026-10-26T12:15:00+08:00');
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 1, '午休重启不能自动请求');
-    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.text, /65℃.*缓存/);
     assert.match(restored.temperatureItem.text + restored.temperatureItem.tooltip.value, /11:29:09/);
     assert.equal(restored.temperatureResult.score, null, 'AI不能把缓存当成实时温度');
     assert.equal(restored.temperatureChartData().current.score, 65);
@@ -218,7 +218,7 @@ test('午休重启展示当天缓存温度和时间，失败仍保留，新行�
     fail = true;
     await restored.refresh(true);
     assert.equal(calls, 2);
-    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.text, /65℃.*缓存/);
     assert.match(restored.temperatureItem.tooltip.value, /11:29:09/);
     assert.equal(restored.temperatureResult.score, null);
     await restored.togglePause();
@@ -226,12 +226,12 @@ test('午休重启展示当天缓存温度和时间，失败仍保留，新行�
     assert.equal(restored.temperatureChartData().current.score, null);
     await restored.togglePause();
     assert.equal(calls, 2, '午休恢复自动刷新不能发起请求');
-    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.text, /65℃.*缓存/);
     fail = false;
     setNow('2026-10-26T13:00:00+08:00');
     await restored.tick();
     assert.equal(calls, 3);
-    assert.match(restored.temperatureItem.text, /温度 62/);
+    assert.match(restored.temperatureItem.text, /62℃/);
     assert.doesNotMatch(restored.temperatureItem.text, /缓存/);
     assert.equal(restored.temperatureResult.score, 62);
     assert.equal(restored.temperatureChartData().current.score, 62);
@@ -263,7 +263,7 @@ test('盘后可从仅存的温度曲线恢复缓存，跨日与未来记录不�
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 1, '盘后重启不能自动请求');
-    assert.match(restored.temperatureItem.text, /温度 65.*缓存/);
+    assert.match(restored.temperatureItem.text, /65℃.*缓存/);
     assert.match(restored.temperatureItem.text + restored.temperatureItem.tooltip.value, /11:29:09/);
     assert.equal(restored.temperatureResult.score, null);
     assert.doesNotMatch(restored.temperatureItem.tooltip.value, /涨跌家数 \| 60% \|/);
@@ -271,13 +271,13 @@ test('盘后可从仅存的温度曲线恢复缓存，跨日与未来记录不�
     setNow('2026-10-26T10:00:00+08:00');
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.render();
-    assert.doesNotMatch(restored.temperatureItem.text, /温度 65/);
+    assert.doesNotMatch(restored.temperatureItem.text, /65℃/);
     restored.dispose();
     setNow('2026-10-27T08:30:00+08:00');
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 1, '次日盘前不能自动请求');
-    assert.doesNotMatch(restored.temperatureItem.text, /温度 65/);
+    assert.doesNotMatch(restored.temperatureItem.text, /65℃/);
   } finally {
     restored?.dispose();
     c.dispose();
@@ -310,14 +310,14 @@ test('同一分钟内最新有效温度独立保存，后续无效行情和重�
     assert.equal(store.get('temperatureHistory').points[0].time, '10:30:00');
     assert.equal(store.get('snapshot').markets[0].breadth, null);
     assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
-    assert.match(c.temperatureItem.text, /温度 62.*缓存 10:30:40/);
+    assert.match(c.temperatureItem.text, /62℃.*缓存 10:30:40/);
 
     c.dispose();
     setNow('2026-10-26T12:00:00+08:00');
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 3, '午休重启不能自动请求');
-    assert.equal(restored.temperatureItem.text, '温度 62 偏热 · 缓存 10:30:40');
+    assert.equal(restored.temperatureItem.text, '62℃ 偏热 · 缓存 10:30:40');
     assert.match(restored.temperatureItem.tooltip.value, /成交额较昨日同刻.*0\.00%/);
     assert.equal(restored.temperatureResult.score, null);
     assert.equal(restored.temperatureChartData().current.score, 62);
@@ -360,7 +360,7 @@ test('11:30边界的有效温度可在无效行情覆盖原快照后跨重启恢
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 3, '午休重启不能自动请求');
-    assert.equal(restored.temperatureItem.text, '温度 62 偏热 · 缓存 11:30:00');
+    assert.equal(restored.temperatureItem.text, '62℃ 偏热 · 缓存 11:30:00');
     assert.equal(restored.temperatureResult.score, null);
     assert.equal(restored.temperatureChartData().current.score, 62);
     await restored.tick();
@@ -392,7 +392,7 @@ test('系统时钟回拨不会用更早的有效温度覆盖较新的采样', as
     }
     await c.temperatureSnapshotWrite;
     assert.equal(store.get('temperatureLastValidSnapshot').fetchedAt, '2026-10-26T02:30:40.000Z');
-    assert.equal(c.temperatureItem.text, '温度 62 偏热 · 缓存 10:30:40');
+    assert.equal(c.temperatureItem.text, '62℃ 偏热 · 缓存 10:30:40');
     assert.equal(c.temperatureResult.score, null);
   } finally {
     c.dispose();
@@ -435,7 +435,7 @@ test('系统日期从明天校正回今天时，未来快照不能阻止保存�
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 3, '午休重启不能自动请求');
-    assert.equal(restored.temperatureItem.text, '温度 62 偏热 · 缓存 10:30:40');
+    assert.equal(restored.temperatureItem.text, '62℃ 偏热 · 缓存 10:30:40');
     assert.equal(restored.temperatureResult.score, null);
     assert.equal(restored.temperatureChartData().current.score, 62);
   } finally {
@@ -477,7 +477,7 @@ test('报价时钟领先一秒仍保存有效实时温度，之后按原采集�
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(calls, 3);
-    assert.equal(restored.temperatureItem.text, '温度 65 偏热 · 缓存 10:30:40');
+    assert.equal(restored.temperatureItem.text, '65℃ 偏热 · 缓存 10:30:40');
     assert.match(restored.temperatureItem.tooltip.value, /沪深报价：10:30:41 \/ 10:30:41/);
   } finally {
     restored?.dispose();
@@ -607,14 +607,14 @@ test('交易日9点清零旧成交额，09:25后失败和重启显示待获取�
 
     setNow('2026-10-27T08:59:59+08:00');
     await c.tick();
-    assert.match(c.item.text, /成交量 400\.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 400\.00亿/);
     assert.equal(calls, 1);
 
     setNow('2026-10-27T09:00:00+08:00');
     await c.tick();
-    assert.match(c.item.text, /成交量 0\.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 0\.00亿/);
     assert.match(c.item.text, /比较待更新/);
-    assert.doesNotMatch(c.item.text, /400\.00亿|放量|缩量/);
+    assert.doesNotMatch(c.item.text, /400\.00亿|[+-]<?\d+\.\d+%/);
     assert.equal(calls, 1, '清零只改变本地显示，不请求行情');
     assert.equal(c.snapshot, saved, '不能伪造新的行情快照');
     assert.equal(store.get('snapshot'), saved, '不能覆盖持久化的昨日真实快照');
@@ -623,9 +623,9 @@ test('交易日9点清零旧成交额，09:25后失败和重启显示待获取�
     assert.equal(c.item.visible, false);
     c.setHidden(false);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.match(c.item.text, /成交量 0\.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 0\.00亿/);
     await c.togglePause();
-    assert.match(c.item.text, /成交量 0\.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 0\.00亿/);
     assert.match(c.item.text, /已暂停/);
     await c.togglePause();
     assert.equal(calls, 1, '老板键和恢复自动刷新均不能导致盘外请求');
@@ -634,7 +634,7 @@ test('交易日9点清零旧成交额，09:25后失败和重启显示待获取�
     restored = new TurnoverController(c.context, c.provider, c.now);
     restored.start();
     assert.equal(restored.snapshot, saved);
-    assert.match(restored.item.text, /成交量 0\.00亿/);
+    assert.match(restored.item.text, /\$\(graph\) 0\.00亿/);
     assert.equal(calls, 1, '重启时显示清零，但不请求或改写缓存');
     assert.equal(store.get('snapshot'), saved);
     restored.dispose();
@@ -645,9 +645,9 @@ test('交易日9点清零旧成交额，09:25后失败和重启显示待获取�
     setNow('2026-10-27T09:25:00+08:00');
     await c.tick();
     assert.equal(calls, 2);
-    assert.match(c.item.text, /成交量 待获取/);
+    assert.match(c.item.text, /\$\(graph\) 待获取/);
     assert.match(c.item.text, /比较待更新/);
-    assert.doesNotMatch(c.item.text, /成交量 (?:400\.00|0\.00)亿/);
+    assert.doesNotMatch(c.item.text, /\$\(graph\) (?:400\.00|0\.00)亿/);
     assert.match(c.item.text, /行情未更新/);
     assert.equal(store.get('snapshot'), saved, '失败保留原始缓存，不能显示其为今天成交额');
 
@@ -656,22 +656,22 @@ test('交易日9点清零旧成交额，09:25后失败和重启显示待获取�
     restored.start();
     await restored.inflight;
     assert.equal(calls, 3, '开盘后重启可重新请求当日行情');
-    assert.match(restored.item.text, /成交量 待获取/);
+    assert.match(restored.item.text, /\$\(graph\) 待获取/);
     assert.match(restored.item.text, /比较待更新/);
     assert.match(restored.item.text, /行情未更新/);
-    assert.doesNotMatch(restored.item.text, /成交量 (?:400\.00|0\.00)亿/);
+    assert.doesNotMatch(restored.item.text, /\$\(graph\) (?:400\.00|0\.00)亿/);
     assert.equal(store.get('snapshot'), saved);
     restored.dispose();
 
     setNow('2026-10-27T09:25:09+08:00');
     await c.tick();
     assert.equal(calls, 3);
-    assert.match(c.item.text, /成交量 待获取/);
+    assert.match(c.item.text, /\$\(graph\) 待获取/);
     fail = false;
     setNow('2026-10-27T09:25:10+08:00');
     await c.tick();
     assert.equal(calls, 4);
-    assert.match(c.item.text, /成交量 1\.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 1\.00亿/);
     assert.doesNotMatch(c.item.text, /行情未更新|等待今日行情/);
     assert.equal(store.get('snapshot').date, '2026-10-27');
     setNow('2026-10-27T09:29:59+08:00');
@@ -701,7 +701,7 @@ test('周末和自定义休市日的9点保留旧成交额且不自动请求', a
     for (const time of ['2026-10-27T09:00:00+08:00', '2026-10-31T09:00:00+08:00']) {
       setNow(time);
       await c.tick();
-      assert.match(c.item.text, /成交量 400\.00亿/, time);
+      assert.match(c.item.text, /\$\(graph\) 400\.00亿/, time);
       assert.equal(calls, 0, time);
     }
   } finally {
@@ -724,12 +724,12 @@ test('09:25取得一次有效成交额后停止请求，09:30恢复每10秒刷�
     setNow('2026-10-26T09:25:00+08:00');
     await c.tick();
     assert.equal(calls, 1);
-    assert.match(c.item.text, /成交量 1.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 1.00亿/);
     for (const time of ['09:25:09', '09:25:10', '09:26:00', '09:28:00', '09:29:59']) {
       setNow(`2026-10-26T${time}+08:00`);
       await c.tick();
       assert.equal(calls, 1, time);
-      assert.match(c.item.text, /成交量 1.00亿/);
+      assert.match(c.item.text, /\$\(graph\) 1.00亿/);
       assert.doesNotMatch(c.item.text, /行情未更新/);
     }
     setNow('2026-10-26T09:30:00+08:00');
@@ -773,7 +773,7 @@ test('09:25请求失败按10秒重试，取得当日有效数据后立即停止�
       assert.equal(calls, count, time);
     }
     assert.equal(c.state.error, '');
-    assert.match(c.item.text, /成交量 1.00亿/);
+    assert.match(c.item.text, /\$\(graph\) 1.00亿/);
   } finally {
     c.dispose();
   }

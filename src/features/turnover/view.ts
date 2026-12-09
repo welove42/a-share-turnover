@@ -11,9 +11,26 @@ function signedMoney(amount) {
 
 function describeChange(value, withAmount = true) {
   if (!value) return '比较待更新';
-  const direction = Math.abs(value.delta) < 0.005 ? '持平' : value.delta > 0 ? '放量' : '缩量';
-  if (direction === '持平') return '持平 0.00%';
-  return `${direction} ${Math.abs(value.percent).toFixed(2)}%${withAmount ? ` (${signedMoney(value.delta)})` : ''}`;
+  if (value.delta === 0) return '持平 0.00%';
+  const direction = value.delta > 0 ? '放量' : '缩量';
+  const percent = Math.abs(value.percent).toFixed(2);
+  const displayedPercent = percent === '0.00' ? '不足0.01%' : `${percent}%`;
+  const difference =
+    money(Math.abs(value.delta)) === '0.00亿'
+      ? `${value.delta > 0 ? '增加' : '减少'}不足0.01亿`
+      : signedMoney(value.delta);
+  return `${direction} ${displayedPercent}${withAmount ? ` (${difference})` : ''}`;
+}
+
+function compactChange(value, withAmount = true) {
+  if (!value) return '比较待更新';
+  if (value.delta === 0) return '0.00%';
+  const percent = Math.abs(value.percent).toFixed(2);
+  const sign = value.delta > 0 ? '+' : '-';
+  // Preserve the direction when a nonzero change rounds to 0.00 at displayed precision.
+  const displayedPercent = percent === '0.00' ? '<0.01%' : `${percent}%`;
+  const difference = money(Math.abs(value.delta)) === '0.00亿' ? `${sign}<0.01亿` : signedMoney(value.delta);
+  return `${sign}${displayedPercent}${withAmount ? ` (${difference})` : ''}`;
 }
 
 function quoteClock(timestamp) {
@@ -46,10 +63,10 @@ function view(snapshot, state, config, clock, now = new Date()) {
   const statusTag = state.paused || problem || dailyReset ? ` · ${suffix}` : '';
   const prefix = state.busy && !displayedSnapshot ? '$(sync~spin) ' : problem || staleDay ? '$(warning) ' : '';
   const text = dailyReset
-    ? `${prefix}成交量 ${openingStarted ? '待获取' : '0.00亿'} | 比较待更新${statusTag}`
+    ? `${prefix}$(graph) ${openingStarted ? '待获取' : '0.00亿'} | 比较待更新${statusTag}`
     : displayedSnapshot
-    ? `${prefix}成交量 ${money(displayedSnapshot.amount)} | ${basis}${describeChange(comparison, config.showDifferenceAmount)}${statusTag}`
-    : `${prefix}成交量 ${state.error ? '获取失败，点击重试' : state.paused ? '已暂停' : '等待行情'}`;
+    ? `${prefix}$(graph) ${money(displayedSnapshot.amount)} | ${basis}${compactChange(comparison, config.showDifferenceAmount)}${statusTag}`
+    : `${prefix}$(graph) ${state.error ? '获取失败，点击重试' : state.paused ? '已暂停' : '等待行情'}`;
   const lines = [
     '**沪深 A 股成交额**',
     '',
@@ -129,7 +146,10 @@ function view(snapshot, state, config, clock, now = new Date()) {
     );
   }
   const color = stockStatusColor(direction, config.stockColors || { mode: 'redUpGreenDown' });
-  const accessibility = `${text.replace(/\$\([^)]+\)\s*/g, '')}。统计沪深A股成交额；比较口径：${mode === 'sameTime' ? '昨日同刻' : '昨日全天'}；状态：${suffix}${dailyReset ? `；今日成交额等待更新，上次行情日期：${snapshot.date}` : snapshot ? `；行情日期：${snapshot.date}` : ''}。`;
+  const accessibleText = text
+    .replace(/\$\([^)]+\)\s*/g, '')
+    .replace(compactChange(comparison, config.showDifferenceAmount), describeChange(comparison, config.showDifferenceAmount));
+  const accessibility = `成交额 ${accessibleText}。统计沪深A股成交额；比较口径：${mode === 'sameTime' ? '昨日同刻' : '昨日全天'}；状态：${suffix}${dailyReset ? `；今日成交额等待更新，上次行情日期：${snapshot.date}` : snapshot ? `；行情日期：${snapshot.date}` : ''}。`;
   return { text, markdown: lines.join('\n'), color, accessibility };
 }
 

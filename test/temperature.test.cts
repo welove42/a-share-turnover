@@ -175,8 +175,10 @@ test('开盘5分钟观察期、午休和收盘快照，过午休旧报价不能�
 
 test('状态栏短文本、分项解释与数据日期完整，不输出NaN或假中性', () => {
   const view = temperatureView(assess());
-  assert.equal(view.text, '温度 65 偏热');
+  assert.equal(view.text, '65℃ 偏热');
   assert.equal(view.color, 'charts.red');
+  assert.match(view.markdown, /市场温度是0–100的情绪指标.*并非实际气温/);
+  assert.match(view.accessibility, /市场温度：65分，偏热/);
   assert.match(view.markdown, /1100.*700.*200/);
   assert.match(view.markdown, /60%.*60.0/);
   assert.match(view.markdown, /2026-10-26.*10:30:30/);
@@ -280,7 +282,7 @@ test('详情页切换状态栏实时生效且持久保存，不发行情请求�
     send('breadth', 'wrong');
     send('invalid');
     await settle();
-    assert.equal(c.temperatureItem.text, '温度 65 偏热');
+    assert.equal(c.temperatureItem.text, '65℃ 偏热');
     send('breadth');
     await settle();
     assert.equal(c.temperatureItem.text, '涨1100 跌700');
@@ -293,7 +295,7 @@ test('详情页切换状态栏实时生效且持久保存，不发行情请求�
     assert.equal(h.panels.length, 1);
     send('temperature');
     await settle();
-    assert.equal(c.temperatureItem.text, '温度 65 偏热');
+    assert.equal(c.temperatureItem.text, '65℃ 偏热');
     await h.api.workspace.getConfiguration('aShareTurnover').update('temperature.statusBarMode', 'breadth');
     assert.equal(c.temperatureItem.text, '涨1100 跌700');
     const writes = { ...c.temperatureItem.writes };
@@ -337,7 +339,7 @@ test('温度状态栏不增加行情请求，重复刷新和每秒检查不重�
   try {
     await c.refresh();
     assert.equal(calls, 1);
-    assert.equal(c.temperatureItem.text, '温度 65 偏热');
+    assert.equal(c.temperatureItem.text, '65℃ 偏热');
     assert.equal(c.temperatureItem.tooltip.isTrusted, false);
     assert.equal(c.temperatureItem.tooltip.supportHtml, false);
     const writes = { ...c.temperatureItem.writes },
@@ -362,7 +364,7 @@ test('温度状态栏不增加行情请求，重复刷新和每秒检查不重�
     assert.equal(c.temperatureItem.visible, true);
     c.state.error = '断网';
     c.render();
-    assert.equal(c.temperatureItem.text, '温度 65 偏热 · 缓存 10:30:30');
+    assert.equal(c.temperatureItem.text, '65℃ 偏热 · 缓存 10:30:30');
     assert.match(c.temperatureItem.tooltip.value, /当前温度未更新/);
     assert.equal(c.temperatureResult.score, null);
     c.state.error = '';

@@ -35,7 +35,7 @@ test('缓存采用最新同日有效快照的原采集时间重新计算，保�
   assert.equal(result.cacheTime, '10:30:30');
   assert.deepEqual(result.components, { breadth: 60, momentum: 75, turnover: 70 });
   const view = temperatureView(result);
-  assert.equal(view.text, '温度 65 偏热 · 缓存 10:30:30');
+  assert.equal(view.text, '65℃ 偏热 · 缓存 10:30:30');
   assert.match(view.markdown, /缓存：2026-10-26 10:30:30/);
   assert.match(view.markdown, /60%.*60.0/);
   assert.match(view.accessibility, /缓存时间10:30:30/);
@@ -53,13 +53,13 @@ test('历史点晚于快照或快照无效时恢复最后一个有效总分，�
     assert.equal(result.cacheTime, '10:31:00');
     assert.equal(result.components, undefined);
     const view = temperatureView(result);
-    assert.equal(view.text, '温度 32 偏冷 · 缓存 10:31:00');
+    assert.equal(view.text, '32℃ 偏冷 · 缓存 10:31:00');
     assert.match(view.markdown, /历史记录只保存了温度总分/);
     assert.doesNotMatch(view.markdown, /NaN|Infinity|\| 涨跌家数 \| 60% \|/);
   }
   const zero = cachedTemperature(null, { date: '2026-10-26', points: [point('10:29:00', 0)] }, LUNCH);
   assert.equal(zero.score, 0);
-  assert.match(temperatureView(zero).text, /温度 0 冰点 · 缓存 10:29:00/);
+  assert.match(temperatureView(zero).text, /0℃ 冰点 · 缓存 10:29:00/);
 });
 
 test('在普通快照、最后有效快照和历史点之间按真实采集时间选最新有效值', () => {
