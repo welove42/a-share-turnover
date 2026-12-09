@@ -24,6 +24,17 @@ function point(time, score, phase = '交易中', date = '2026-10-26') {
   return { time, score, phase, sampledAt: new Date(`${date}T${time}+08:00`).toISOString() };
 }
 
+function closeSnapshot(date, fetchedAt = `${date}T17:16:37+08:00`) {
+  const result = snapshot();
+  result.date = date;
+  result.fetchedAt = new Date(fetchedAt).toISOString();
+  result.comparisonTime = '15:00';
+  result.sameTime.current = result.amount;
+  result.markets[0].timestamp = `${date.replaceAll('-', '')}161427`;
+  result.markets[1].timestamp = `${date.replaceAll('-', '')}161451`;
+  return result;
+}
+
 test('缓存采用最新同日有效快照的原采集时间重新计算，保留真实因子', () => {
   const saved = snapshot();
   const history = { date: '2026-10-26', points: [point('10:29:00', 32)] };
@@ -159,4 +170,79 @@ test('不恢复跨日、未来、非法或休市期间无法核实的缓存', ()
   assert.equal(cachedTemperature(null, { date: '2026-10-26', points: invalid }, LUNCH), null);
   assert.equal(cachedTemperature(null, { date: '2026-10-23', points: history.points }, LUNCH), null);
   assert.equal(cachedTemperature(null, history, new Date(NaN)), null);
+});
+
+test('确认的收盘温度重启后保留缓存时间，跨日和额外休市只恢复最近交易日', () => {
+  const cases = [
+    ['2026-12-09', '2026-12-09T18:00:00+08:00', []],
+    ['2026-12-09', '2026-12-10T08:59:59+08:00', []],
+    ['2026-10-30', '2026-10-31T12:00:00+08:00', []],
+    ['2026-10-30', '2026-11-02T12:00:00+08:00', ['2026-11-02']],
+    ['2026-10-30', '2026-11-03T08:59:59+08:00', ['2026-11-02']]
+  ];
+  for (const [date, time, closedDates] of cases) {
+    const value = closeSnapshot(date);
+    const now = new Date(time);
+    const result = cachedTemperature(value, null, now, closedDates);
+    assert.equal(result.score, 65, time);
+    assert.equal(result.cached, true, time);
+    assert.equal(result.closedSnapshot, true, time);
+    assert.equal(result.cacheDate, date, time);
+    assert.equal(result.cacheTime, '17:16:37', time);
+    const display = temperatureView(result);
+    assert.equal(display.text, '65℃ 偏热', time);
+    assert.match(display.markdown, new RegExp(`缓存：${date} 17:16:37`), time);
+    assert.equal(marketTemperature(value, { cached: true }, session(now, closedDates), now, closedDates).score, null);
+  }
+  const nextDay = new Date('2026-11-03T09:00:00+08:00');
+  assert.equal(cachedTemperature(closeSnapshot('2026-10-30'), null, nextDay, ['2026-11-02']), null);
+  assert.equal(
+    cachedTemperature(closeSnapshot('2026-10-29'), null, new Date('2026-11-02T12:00:00+08:00'), ['2026-11-02']),
+    null
+  );
+});
+
+test('休市日手动采集上一交易日收盘快照，缓存日期使用真实采集日期', () => {
+  const value = closeSnapshot('2026-10-30', '2026-11-02T10:30:00+08:00');
+  const now = new Date('2026-11-02T11:00:00+08:00');
+  const result = cachedTemperature(value, null, now, ['2026-11-02']);
+  assert.equal(result.score, 65);
+  assert.equal(result.date, '2026-10-30');
+  assert.equal(result.cacheDate, '2026-11-02');
+  assert.equal(result.cacheTime, '10:30:00');
+  assert.match(temperatureView(result).markdown, /缓存：2026-11-02 10:30:00/);
+  assert.match(temperatureView(result).markdown, /行情日期：2026-10-30/);
+});
+
+test('收盘时间心跳不能替代15:00分时或盘中报价，历史分数不能冒充收盘缓存', () => {
+  const now = new Date('2026-10-26T17:30:00+08:00');
+  for (const mutate of [
+    (value) => (value.comparisonTime = '14:59'),
+    (value) => (value.sameTime = null),
+    (value) => (value.sameTime.current = value.amount * 0.98),
+    (value) => (value.markets[0].timestamp = '20261026145959')
+  ]) {
+    const value = closeSnapshot('2026-10-26', '2026-10-26T17:16:37+08:00');
+    mutate(value);
+    assert.equal(marketTemperature(value, {}, session(now), now).score, null);
+    assert.equal(cachedTemperature(value, null, now), null);
+  }
+  const history = { date: '2026-10-26', points: [point('14:59:00', 42)] };
+  const result = cachedTemperature(null, history, now);
+  assert.equal(result.score, 42);
+  assert.equal(result.closedSnapshot, undefined);
+  assert.match(temperatureView(result).text, /缓存 14:59:00/);
+});
+
+test('晚于完整收盘快照的单分数历史点不能覆盖已核实收盘结果', () => {
+  const value = closeSnapshot('2026-10-26', '2026-10-26T15:00:00+08:00');
+  value.markets.forEach((market) => (market.timestamp = '20261026150000'));
+  const now = new Date('2026-10-26T15:20:00+08:00');
+  const history = { date: '2026-10-26', points: [point('15:01:10', 33, '收盘确认')] };
+  const result = cachedTemperature(value, history, now);
+  assert.equal(result.score, 65);
+  assert.equal(result.cacheSource, 'snapshot');
+  assert.equal(result.cacheTime, '15:00:00');
+  assert.equal(result.closedSnapshot, true);
+  assert.equal(temperatureView(result).text, '65℃ 偏热');
 });

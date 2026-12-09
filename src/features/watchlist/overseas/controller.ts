@@ -800,7 +800,7 @@ class OverseasWatchlist {
       const text = !symbol
         ? `[${label}] 暂无自选`
         : q
-          ? `[${label} ${name}] ${q.priceText} ${q.percent > 0 ? '$(triangle-up)' : q.percent < 0 ? '$(triangle-down)' : '$(dash)'} (${percentText(q.percent)})${description ? ` · ${description}` : ''}${staleLabel}${closedLabel}${this.parent.paused ? ' · 暂停' : ''}`
+          ? `[${label} ${name}] ${q.priceText} (${percentText(q.percent)})${description ? ` · ${description}` : ''}${staleLabel}${closedLabel}${this.parent.paused ? ' · 暂停' : ''}`
           : `[${label} ${name}] ${description || (display?.error ? '获取失败' : '待获取')}${closedLabel}${this.parent.paused ? ' · 暂停' : ''}`;
       const tooltip = symbol
         ? (this.getTreeItem(this.element(symbol), true).tooltip as vscode.MarkdownString)

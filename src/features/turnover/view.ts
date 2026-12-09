@@ -1,4 +1,5 @@
 import { PHASE_LABELS, timeToMinute, tradingMinute, shanghaiClock } from './market';
+import { isConfirmedCloseSnapshot } from './closed-snapshot';
 import { turnoverSignal } from './alerts';
 import { stockStatusColor } from '../watchlist/colors';
 
@@ -42,9 +43,12 @@ function view(snapshot, state, config, clock, now = new Date()) {
   const mode = config.comparisonMode === 'previousDay' ? 'previousDay' : 'sameTime';
   // Do not overwrite the persisted quote: temperature and other consumers
   // still need its actual date, while the new trading day starts at zero.
-  const dailyReset = Boolean(snapshot && snapshot.date !== clock.date && clock.phase !== 'closed' && clock.minute >= 540);
+  const dailyReset = Boolean(
+    snapshot && snapshot.date !== clock.date && clock.phase !== 'closed' && clock.minute >= 540
+  );
   const openingStarted = clock.minute >= 565;
   const displayedSnapshot = dailyReset ? null : snapshot;
+  const closedSnapshot = isConfirmedCloseSnapshot(displayedSnapshot, now, config.additionalClosedDates);
   const comparison = displayedSnapshot?.[mode];
   const basis = mode === 'previousDay' ? '较昨全天 ' : '';
   let lagging = false;
@@ -55,18 +59,23 @@ function view(snapshot, state, config, clock, now = new Date()) {
   }
   const cached =
     !dailyReset &&
+    !closedSnapshot &&
     (state.cached ||
       (displayedSnapshot && now.getTime() - Date.parse(displayedSnapshot.fetchedAt) > 90000 && clock.polling));
   const staleDay = displayedSnapshot && displayedSnapshot.date !== clock.date;
-  const problem = state.error || lagging || cached;
+  const closeExpected =
+    ['settling', 'after', 'closed'].includes(clock.phase) || (clock.phase === 'before' && clock.minute < 540);
+  const unconfirmedClose = Boolean(displayedSnapshot && closeExpected && !closedSnapshot);
+  const problem = (!closedSnapshot && state.error) || lagging || cached || unconfirmedClose;
   const suffix = state.paused ? '已暂停' : problem ? '行情未更新' : dailyReset ? '等待今日行情' : phase;
   const statusTag = state.paused || problem || dailyReset ? ` · ${suffix}` : '';
-  const prefix = state.busy && !displayedSnapshot ? '$(sync~spin) ' : problem || staleDay ? '$(warning) ' : '';
+  const prefix =
+    state.busy && !displayedSnapshot ? '$(sync~spin) ' : problem || (staleDay && !closedSnapshot) ? '$(warning) ' : '';
   const text = dailyReset
     ? `${prefix}$(graph) ${openingStarted ? '待获取' : '0.00亿'} | 比较待更新${statusTag}`
     : displayedSnapshot
-    ? `${prefix}$(graph) ${money(displayedSnapshot.amount)} | ${basis}${compactChange(comparison, config.showDifferenceAmount)}${statusTag}`
-    : `${prefix}$(graph) ${state.error ? '获取失败，点击重试' : state.paused ? '已暂停' : '等待行情'}`;
+      ? `${prefix}$(graph) ${money(displayedSnapshot.amount)} | ${basis}${compactChange(comparison, config.showDifferenceAmount)}${statusTag}`
+      : `${prefix}$(graph) ${state.error ? '获取失败，点击重试' : state.paused ? '已暂停' : '等待行情'}`;
   const lines = [
     '**沪深 A 股成交额**',
     '',
@@ -86,7 +95,7 @@ function view(snapshot, state, config, clock, now = new Date()) {
     );
   } else if (snapshot) {
     lines.push(
-      `行情日期：**${snapshot.date}**${staleDay ? '（最近交易日，非今日行情）' : ''}。`,
+      `行情日期：**${snapshot.date}**${staleDay ? (closedSnapshot ? '（最近交易日收盘，非今日行情）' : '（非今日行情）') : ''}。`,
       '',
       `累计成交额：**${money(snapshot.amount)}元**。`,
       '',
@@ -121,7 +130,10 @@ function view(snapshot, state, config, clock, now = new Date()) {
   if (state.error)
     lines.push(`请求失败：${state.error}。${dailyReset ? '今日成交额尚未获取。' : '显示内容为上次成功数据。'}`, '');
   if (lagging) lines.push('行情时间落后超过两个交易分钟，请核对行情源状态。', '');
+  if (unconfirmedClose) lines.push('尚未取得可确认的最近交易日收盘行情。', '');
   if (cached) lines.push('当前显示缓存，等待新行情。', '');
+  else if (closedSnapshot && (state.cached || state.error || staleDay))
+    lines.push('当前显示最近交易日已确认的收盘缓存。', '');
   if (!clock.date.startsWith('2026-'))
     lines.push('本年份节假日尚未内置，请在设置中补充额外休市日期；日期异常的旧行情会明确标注。', '');
   lines.push(
@@ -130,7 +142,7 @@ function view(snapshot, state, config, clock, now = new Date()) {
     '点击打开刷新、暂停及比较口径菜单。'
   );
   let direction =
-    config.colorMode === 'redUpGreenDown' && comparison && !problem && !staleDay && !state.paused
+    config.colorMode === 'redUpGreenDown' && comparison && !problem && (!staleDay || closedSnapshot) && !state.paused
       ? comparison.delta > 0
         ? 1
         : comparison.delta < 0
@@ -148,7 +160,10 @@ function view(snapshot, state, config, clock, now = new Date()) {
   const color = stockStatusColor(direction, config.stockColors || { mode: 'redUpGreenDown' });
   const accessibleText = text
     .replace(/\$\([^)]+\)\s*/g, '')
-    .replace(compactChange(comparison, config.showDifferenceAmount), describeChange(comparison, config.showDifferenceAmount));
+    .replace(
+      compactChange(comparison, config.showDifferenceAmount),
+      describeChange(comparison, config.showDifferenceAmount)
+    );
   const accessibility = `成交额 ${accessibleText}。统计沪深A股成交额；比较口径：${mode === 'sameTime' ? '昨日同刻' : '昨日全天'}；状态：${suffix}${dailyReset ? `；今日成交额等待更新，上次行情日期：${snapshot.date}` : snapshot ? `；行情日期：${snapshot.date}` : ''}。`;
   return { text, markdown: lines.join('\n'), color, accessibility };
 }

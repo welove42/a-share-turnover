@@ -7,6 +7,7 @@ import {
   session,
   shanghaiClock
 } from '../turnover/market';
+import { isConfirmedCloseSnapshot } from '../turnover/closed-snapshot';
 import { label as temperatureLabel } from '../../shared/temperature-model';
 import type { BreadthData, TemperatureDisplayMode } from './breadth';
 import { validPoint } from './history';
@@ -16,13 +17,15 @@ const missing = (label, reason) => ({ score: null, label, reason });
 const signed = (value) => `${value > 0 ? '+' : ''}${value.toFixed(2)}%`;
 
 // A transparent local sentiment gauge, not an exchange-defined technical index.
-function marketTemperature(snapshot, state, clock, now) {
+function marketTemperature(snapshot, state, clock, now, closedDates: string[] = []) {
   if (state.paused) return missing('已暂停', '自动刷新已暂停，恢复后重新计算。');
   if (clock.phase === 'before' || clock.phase === 'closed')
     return missing(clock.phase === 'before' ? '盘前' : '休市', '当前不计算实时温度；开盘后更新。');
   if (!snapshot) return missing('待更新', state.error ? '行情获取失败，等待重试。' : '等待沪深A股行情。');
   if (snapshot.date !== clock.date || state.cached || state.error)
     return missing('待更新', '当前为缓存、历史行情或请求失败，不能代表当前市场温度。');
+  if (['settling', 'after'].includes(clock.phase) && !isConfirmedCloseSnapshot(snapshot, now, closedDates))
+    return missing('待更新', '尚未取得可确认的收盘行情。');
   const fetched = Date.parse(snapshot.fetchedAt),
     age = now.getTime() - fetched;
   if (!Number.isFinite(age) || age < -30000 || (clock.polling && age > 90000))
@@ -109,7 +112,8 @@ function marketTemperature(snapshot, state, clock, now) {
 }
 
 /**
- * 仅恢复当天可核实的最后一次计算结果；这始终是用于展示的缓存，不能替代实时行情。
+ * 恢复当天可核实的最后一次计算结果；跨日仅恢复已确认的最近交易日收盘快照。
+ * 这始终是用于展示的缓存，不能替代实时行情。
  * 完整快照按其原始采集时间重新计算；历史点只有总分，不补造分项。
  */
 function cachedTemperature(
@@ -128,7 +132,9 @@ function cachedTemperature(
   // Older installs have only the general snapshot. Newer installs may also
   // retain the last snapshot that produced a valid temperature.
   for (const candidate of [snapshot, lastValidSnapshot]) {
-    if (!isSnapshot(candidate) || candidate.date !== today) continue;
+    if (!isSnapshot(candidate)) continue;
+    const closedSnapshot = isConfirmedCloseSnapshot(candidate, now, closedDates);
+    if (candidate.date !== today && !closedSnapshot) continue;
     const sampled = Date.parse(candidate.fetchedAt);
     const quoteTime = (value: string) =>
       Date.parse(
@@ -141,24 +147,33 @@ function cachedTemperature(
       Number.isFinite(sampled) &&
       sampled <= nowTime &&
       sampled > latestTime &&
-      shanghaiClock(new Date(sampled)).date === today &&
+      (shanghaiClock(new Date(sampled)).date === candidate.date || closedSnapshot) &&
       candidate.markets.every(
         (market) => Number.isFinite(quoteTime(market.timestamp)) && quoteTime(market.timestamp) <= nowTime
       ) &&
       validAdditional
     ) {
       const captured = new Date(sampled);
+      // A manual request on a holiday can retrieve the previous close. Rebuild
+      // against that trading day's clock while retaining the real sample time.
+      const calculationClock =
+        shanghaiClock(captured).date === candidate.date
+          ? session(captured, closedDates)
+          : session(new Date(`${candidate.date}T23:59:00+08:00`), closedDates);
       const result = marketTemperature(
         candidate,
         { paused: false, cached: false, error: '' },
-        session(captured, closedDates),
-        captured
+        calculationClock,
+        captured,
+        closedDates
       );
       if (result.score !== null) {
         latestTime = sampled;
         latest = {
           ...result,
           cached: true,
+          closedSnapshot,
+          cacheDate: shanghaiClock(captured).date,
           cacheTime: shanghaiClock(captured).time,
           sampledAt: candidate.fetchedAt,
           cacheSource: 'snapshot'
@@ -169,6 +184,9 @@ function cachedTemperature(
 
   if (history?.date === today && Array.isArray(history.points)) {
     for (const point of history.points) {
+      // A later history point contains only a score, so it cannot displace a
+      // complete snapshot whose 15:00 close has actually been verified.
+      if (latest?.closedSnapshot) break;
       if (!validPoint(point, today)) continue;
       const sampled = Date.parse((point as any).sampledAt);
       if (!Number.isFinite(sampled) || sampled > nowTime || sampled <= latestTime) continue;
@@ -209,16 +227,16 @@ function temperatureView(
     counts = breadth?.counts;
   const text = breadthMode
     ? counts
-      ? `涨${counts.advancing} 跌${counts.declining}${breadth.status === 'cached' ? ' · 缓存' : breadth.status === 'paused' ? ' · 暂停' : ''}`
+      ? `涨${counts.advancing} 跌${counts.declining}${breadth.status === 'cached' && !breadth.closedSnapshot ? ' · 缓存' : breadth.status === 'paused' ? ' · 暂停' : ''}`
       : '涨跌家数 · 待更新'
     : scored
-      ? `${result.score}℃ ${result.label}${cached ? ` · 缓存 ${result.cacheTime}` : ''}`
+      ? `${result.score}℃ ${result.label}${cached && !result.closedSnapshot ? ` · 缓存 ${result.cacheTime}` : ''}`
       : `温度 · ${result.label}`;
   const lines = [
     '**沪深A股市场温度（自定义）**',
     '',
     scored
-      ? `**${result.score}/100 · ${result.label}**${cached ? `（缓存：${result.date} ${result.cacheTime}，北京）` : ''}`
+      ? `**${result.score}/100 · ${result.label}**${cached ? `（缓存：${result.cacheDate || result.date} ${result.cacheTime}，北京）` : ''}`
       : result.reason,
     ''
   ];

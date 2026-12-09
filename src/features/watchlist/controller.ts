@@ -19,6 +19,7 @@ import {
   StockProvider
 } from './quotes';
 import { quoteClock } from '../turnover/view';
+import { latestClosedTradingDate } from '../turnover/closed-snapshot';
 import { StockSearch } from './search';
 import { StockSettings } from './settings';
 import { StockGroups, normalizeGroups, UNGROUPED } from './groups';
@@ -340,6 +341,39 @@ class WatchlistController {
       clock.polling && stockTradingMinute(clock.minute) - stockTradingMinute(timeToMinute(q.timestamp.slice(8, 12))) > 2
     );
   }
+  /** 只调整展示：收盘缓存仍须被其他功能视为非实时数据。 */
+  private isLatestClose(symbol: string) {
+    const q = this.quotes.get(symbol),
+      now = this.now(),
+      clock = stockSession(now, this.config.closedDates);
+    if (
+      !q ||
+      !isQuote(q) ||
+      q.price === null ||
+      q.priceText === '—' ||
+      Number(q.priceText) !== q.price ||
+      q.percent === null ||
+      !Number.isFinite(q.percent)
+    )
+      return false;
+    try {
+      if (timeToMinute(q.timestamp.slice(8, 12)) < 900 || Number(q.timestamp.slice(12, 14)) > 59) return false;
+    } catch {
+      return false;
+    }
+    const currentTimestamp = clock.date.replace(/-/g, '') + clock.time.replace(/:/g, '');
+    if (q.timestamp > currentTimestamp) return false;
+    return latestClosedTradingDate(now, this.config.closedDates) === q.date;
+  }
+  private statusStale(symbol: string, latestClose: boolean) {
+    if (latestClose) return false;
+    const q = this.quotes.get(symbol),
+      clock = this.clock();
+    // 收盘后盘中旧价不再随着定时刷新停止而被误视为最新行情。
+    if (q && (clock.phase === 'after' || clock.phase === 'settling')) return true;
+    const currentTimestamp = clock.date.replace(/-/g, '') + clock.time.replace(/:/g, '');
+    return this.stale(symbol) || Boolean(q && q.timestamp > currentTimestamp);
+  }
   /** 盘前清空展示，不修改真实报价和缓存；有当天集合竞价行情后恢复。 */
   dailyReset(symbol: string) {
     if (symbol === INDEX_SYMBOL || !this.config.symbols.includes(symbol)) return false;
@@ -565,7 +599,10 @@ class WatchlistController {
           : `${symbol}\n尚未获取行情`
     );
     if (this.paused) tip.appendText('\n自动刷新已暂停。');
-    if (this.stale(symbol)) tip.appendText('\n当前为缓存、非当日行情或行情未更新，请核对行情时间。');
+    if (this.isLatestClose(symbol))
+      tip.appendText(this.cached.has(symbol) ? '\n最近交易日收盘行情，来自缓存。' : '\n最近交易日收盘行情。');
+    else if (this.stale(symbol) || this.statusStale(symbol, false))
+      tip.appendText('\n当前为缓存、非当日行情或行情未更新，请核对行情时间。');
     if (this.errors.has(symbol)) tip.appendText('\n' + this.errors.get(symbol));
     if (this.config.groups.length && this.config.symbols.includes(symbol))
       tip.appendText('\n分组：' + this.grouping.bucket(this.grouping.idFor(symbol))?.name);
@@ -627,11 +664,11 @@ class WatchlistController {
     const symbol = this.displayedStatusSymbol(),
       q = this.quotes.get(symbol);
     const reset = this.dailyReset(symbol),
-      stale = reset || this.stale(symbol);
+      stale = reset || this.statusStale(symbol, this.isLatestClose(symbol));
     const text = reset
-      ? `[${q?.name || symbol}] ${this.resetPrice(symbol)} $(dash) (${percentText(0)}) · 待今日行情`
+      ? `[${q?.name || symbol}] ${this.resetPrice(symbol)} (${percentText(0)}) · 待今日行情`
       : q
-        ? `[${q.name}] ${q.priceText} ${q.percent > 0 ? '$(triangle-up)' : q.percent < 0 ? '$(triangle-down)' : '$(dash)'} (${percentText(q.percent)})${this.paused ? ' · 暂停' : stale ? ' · 未更新' : ''}`
+        ? `[${q.name}] ${q.priceText} (${percentText(q.percent)})${this.paused ? ' · 暂停' : stale ? ' · 未更新' : ''}`
         : `[${symbol === INDEX_SYMBOL ? '上证指数' : symbol}] ${this.errors.has(symbol) ? '获取失败' : '待获取'}`;
     const tooltip = this.tooltip(symbol);
     const scope = this.rotationScope();

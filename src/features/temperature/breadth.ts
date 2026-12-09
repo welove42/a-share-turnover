@@ -1,5 +1,6 @@
 import type { MarketBreadth, TurnoverSnapshot } from '../../shared/types';
 import { normalizeDate, timeToMinute, tradingMinute } from '../turnover/market';
+import { isConfirmedCloseSnapshot } from '../turnover/closed-snapshot';
 
 export type TemperatureDisplayMode = 'temperature' | 'breadth';
 export interface BreadthData {
@@ -9,6 +10,7 @@ export interface BreadthData {
   time: string | null;
   status: 'live' | 'snapshot' | 'cached' | 'paused' | 'unavailable';
   label: string;
+  closedSnapshot?: boolean;
 }
 
 /** 家数独立于温度评分：缺少昨日同刻基准、处于开盘观察期时仍可展示有效家数。 */
@@ -16,7 +18,8 @@ export function marketBreadth(
   snapshot: TurnoverSnapshot | null,
   state: { paused?: boolean; cached?: boolean; error?: string },
   clock: { date: string; minute: number; polling: boolean; phase: string },
-  now: Date
+  now: Date,
+  closedDates: string[] = []
 ): BreadthData {
   const unavailable = (label: string): BreadthData => ({
     counts: null,
@@ -65,10 +68,14 @@ export function marketBreadth(
   if (total < 1000) return unavailable('涨跌家数覆盖不足');
   const age = now.getTime() - Date.parse(snapshot.fetchedAt);
   const quoteMinutes = minutes.map(tradingMinute);
+  const closedSnapshot = isConfirmedCloseSnapshot(snapshot, now, closedDates);
+  const closeExpected =
+    ['settling', 'after', 'closed'].includes(clock.phase) || (clock.phase === 'before' && clock.minute < 540);
   const stale =
     snapshot.date !== clock.date ||
     state.cached ||
     state.error ||
+    (closeExpected && !closedSnapshot) ||
     !Number.isFinite(age) ||
     age < -30000 ||
     (clock.polling && age > 90000) ||
@@ -82,11 +89,14 @@ export function marketBreadth(
     date: snapshot.date,
     time: markets.map((m) => m!.timestamp.slice(8).replace(/(..)(..)(..)/, '$1:$2:$3')).sort()[0],
     status,
+    closedSnapshot,
     label:
       status === 'paused'
         ? '已暂停 · 保留最近行情'
         : status === 'cached'
-          ? '历史 / 缓存行情'
+          ? closedSnapshot
+            ? '最近交易日收盘缓存'
+            : '历史 / 缓存行情'
           : snapshot.additionalBreadth
             ? '沪深北 A 股涨跌家数'
             : '沪深 A 股涨跌家数（北交所待更新）'

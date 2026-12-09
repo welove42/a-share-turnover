@@ -84,6 +84,38 @@ test('港美状态栏默认关闭；独立固定显示，行情时间、缓存�
   }
 });
 
+test('港美状态栏涨跌和平盘都不显示箭头，保留数字、颜色及行情说明', () => {
+  const h = setup({
+    'aShareTurnover.stocks.hkSymbols': [HK1],
+    'aShareTurnover.stocks.hkStatusBarMode': 'fixed',
+    'aShareTurnover.stocks.usSymbols': [US1],
+    'aShareTurnover.stocks.usStatusBarMode': 'fixed'
+  });
+  try {
+    h.setNow('2026-12-08T22:40:00+08:00'); // 美东盘中
+    const { hk, us } = h.c.overseas.statusItems;
+    for (const [percent, expected, color] of [
+      [1.25, '+1.25%', 'charts.red'],
+      [-1.25, '-1.25%', 'charts.green'],
+      [0, '0.00%', undefined]
+    ]) {
+      h.setQuote(HK1, percent, '2026-12-08 22:40:00');
+      h.setQuote(US1, percent, '2026-12-08 09:40:00');
+      h.c.overseas.renderStatusBars();
+      for (const status of [hk, us]) {
+        assert.ok(status.text.includes(`102.00 (${expected})`));
+        assert.doesNotMatch(status.text, /\$\((?:triangle-up|triangle-down|dash)\)/);
+        assert.equal(status.color?.id, color);
+        assert.match(status.tooltip.value, /行情时间/);
+      }
+      assert.match(us.text, /常规/);
+    }
+    assert.equal(h.requests(), 0);
+  } finally {
+    h.c.dispose();
+  }
+});
+
 test('港美显示开关与轮播独立：隐藏保留模式，隐藏期间修改不会重新显示，也不产生请求', async () => {
   const h = setup({
     'aShareTurnover.stocks.hkSymbols': [HK1, HK2],

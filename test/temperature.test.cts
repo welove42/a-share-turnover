@@ -150,6 +150,7 @@ test('开盘5分钟观察期、午休和收盘快照，过午休旧报价不能�
       s = snapshot();
     s.fetchedAt = now.toISOString();
     s.comparisonTime = `${quote.slice(0, 2)}:${quote.slice(2)}`;
+    if (time >= '15:00:00') s.sameTime.current = s.amount;
     s.markets.forEach((m) => (m.timestamp = '20261026' + quote + '00'));
     return assess(s, {}, now);
   };
@@ -166,6 +167,7 @@ test('开盘5分钟观察期、午休和收盘快照，过午休旧报价不能�
       s = snapshot();
     s.fetchedAt = now.toISOString();
     s.comparisonTime = comparisonTime;
+    if (time >= '15:00:00') s.sameTime.current = s.amount;
     s.markets.forEach((m) => (m.timestamp = '20261026' + heartbeat + '00'));
     assert.equal(assess(s, {}, now).score, 65);
     s.comparisonTime = '23:59';
@@ -252,6 +254,35 @@ test('家数暂停、缓存、行情落后及跨日保留来源时间，恢复�
   const zero = snapshot();
   zero.markets.forEach((m) => (m.breadth = { advancing: 0, declining: 1000, unchanged: 0 }));
   assert.equal(marketBreadth(zero, {}, session(NOW), NOW).counts.advancing, 0);
+});
+
+test('涨跌家数只对已确认的最近收盘缓存隐藏状态栏缓存标记，保留数据性质', () => {
+  const s = snapshot();
+  s.date = '2026-10-30';
+  s.fetchedAt = new Date('2026-10-30T17:16:37+08:00').toISOString();
+  s.comparisonTime = '15:00';
+  s.sameTime.current = s.amount;
+  s.markets[0].timestamp = '20261030161427';
+  s.markets[1].timestamp = '20261030161451';
+  const now = new Date('2026-11-02T10:00:00+08:00');
+  const closedDates = ['2026-11-02'];
+  const breadth = marketBreadth(s, { cached: true, error: '断网' }, session(now, closedDates), now, closedDates);
+  assert.equal(breadth.status, 'cached');
+  assert.equal(breadth.closedSnapshot, true);
+  assert.match(breadth.label, /收盘缓存/);
+  assert.equal(
+    temperatureView({ score: null, label: '休市', reason: '' }, { statusBarMode: 'breadth', breadth }).text,
+    '涨1100 跌700'
+  );
+  s.comparisonTime = '14:59';
+  const unconfirmed = marketBreadth(s, {}, session(now, closedDates), now, closedDates);
+  assert.equal(unconfirmed.closedSnapshot, false);
+  assert.equal(unconfirmed.status, 'cached');
+  assert.match(
+    temperatureView({ score: null, label: '休市', reason: '' }, { statusBarMode: 'breadth', breadth: unconfirmed })
+      .text,
+    /缓存/
+  );
 });
 
 test('详情页切换状态栏实时生效且持久保存，不发行情请求、不影响温度曲线和老板键', async () => {

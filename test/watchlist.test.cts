@@ -17,8 +17,9 @@ function quote(symbol, name = '测试股', price = '11.30', percent = '0.89', ti
   q[34] = '11.00';
   return parseQuotes(`v_${symbol}="${q.join('~')}";`, [symbol]).quotes.get(symbol);
 }
-function setup(extra = {}, load) {
+function setup(extra = {}, load, cached = []) {
   const h = harness(extra);
+  h.store.set('stockQuotes', cached);
   let now = NOW,
     calls = 0;
   const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
@@ -91,6 +92,136 @@ test('交易日9点重置旧报价显示，今日竞价恢复；休市不清空�
   }
 });
 
+test('重启后最近交易日的收盘缓存正常显示，悬停保留缓存和行情时间，盘外不请求', async () => {
+  for (const [now, timestamp, extra] of [
+    ['2026-12-09T15:00:00+08:00', '20261209150000', {}],
+    ['2026-12-09T19:00:00+08:00', '20261209150130', {}],
+    ['2026-12-10T08:59:59+08:00', '20261209150130', {}],
+    ['2026-12-12T10:00:00+08:00', '20261211150130', {}],
+    ['2026-12-14T08:59:59+08:00', '20261211150130', {}],
+    ['2026-10-03T10:00:00+08:00', '20260930150130', {}],
+    [
+      '2026-12-09T15:30:00+08:00',
+      '20261207150130',
+      { 'aShareTurnover.additionalClosedDates': ['2026-12-08', '2026-12-09'] }
+    ]
+  ]) {
+    const previous = quote('sh000001', '上证指数', '11.30', '0.89', timestamp);
+    const h = setup(extra, undefined, [previous]);
+    try {
+      h.setNow(now);
+      h.c.start();
+      await h.c.tick();
+      assert.equal(h.calls(), 0, now);
+      assert.equal(h.c.stale('sh000001'), true, '缓存对提醒等其他功能仍然不是实时行情');
+      assert.match(h.c.status.text, /\[上证指数\] 11\.30 \(\+0\.89%\)/, now);
+      assert.doesNotMatch(h.c.status.text, /未更新|triangle-|warning/, now);
+      assert.equal(h.c.status.color.id, 'charts.red', now);
+      assert.match(h.c.status.tooltip.value, /最近交易日收盘行情，来自缓存/, now);
+      assert.match(h.c.status.tooltip.value, new RegExp(`行情时间：${previous.date} 15:0[01]:`), now);
+      assert.doesNotMatch(h.c.status.tooltip.value, /行情未更新/, now);
+    } finally {
+      h.c.dispose();
+    }
+  }
+});
+
+test('盘中旧价、未来时间、非最近交易日、缺失字段不能冒充收盘行情', () => {
+  const today = '20261209150000';
+  const valid = quote('sh000001', '上证指数', '11.30', '0.89', today);
+  for (const [name, value, now] of [
+    ['收盘前旧价', quote('sh000001', '上证指数', '11.30', '0.89', '20261209145959'), '2026-12-09T16:00:00+08:00'],
+    ['未来行情', quote('sh000001', '上证指数', '11.30', '0.89', '20261209160100'), '2026-12-09T16:00:00+08:00'],
+    ['非最近交易日', quote('sh000001', '上证指数', '11.30', '0.89', '20261208150000'), '2026-12-09T16:00:00+08:00'],
+    ['无价格', { ...valid, price: null, priceText: '—' }, '2026-12-09T16:00:00+08:00'],
+    ['价格字段不一致', { ...valid, priceText: '1.00' }, '2026-12-09T16:00:00+08:00'],
+    ['无涨跌幅', { ...valid, percent: null }, '2026-12-09T16:00:00+08:00'],
+    ['无效时间', { ...valid, timestamp: '20261209156100' }, '2026-12-09T16:00:00+08:00'],
+    ['下一交易日9点', valid, '2026-12-10T09:00:00+08:00']
+  ]) {
+    const h = setup({}, undefined, [value]);
+    try {
+      h.setNow(now);
+      h.c.publish();
+      assert.match(h.c.status.text, /未更新/, name);
+      assert.equal(h.c.status.color, undefined, name);
+      assert.doesNotMatch(h.c.status.tooltip.value, /最近交易日收盘行情/, name);
+    } finally {
+      h.c.dispose();
+    }
+  }
+});
+
+test('收盘缓存已有效时，手动刷新失败的原因保留在悬停中', async () => {
+  const previous = quote('sh000001', '上证指数', '11.30', '0.89', '20261209150100');
+  const h = setup(
+    {},
+    async () => {
+      throw new Error('行情请求失败');
+    },
+    [previous]
+  );
+  try {
+    h.setNow('2026-12-09T16:00:00+08:00');
+    await h.c.refresh(true);
+    assert.equal(h.calls(), 1);
+    assert.equal(h.c.stale('sh000001'), true);
+    assert.doesNotMatch(h.c.status.text, /未更新/);
+    assert.match(h.c.status.tooltip.value, /最近交易日收盘行情，来自缓存/);
+    assert.match(h.c.status.tooltip.value, /行情请求失败/);
+    assert.equal(h.c.status.color.id, 'charts.red');
+  } finally {
+    h.c.dispose();
+  }
+});
+
+test('收盘后内存中的盘中旧价仍提示未更新，新的收盘行情恢复正常', () => {
+  const h = setup();
+  try {
+    h.setNow('2026-12-09T15:02:00+08:00');
+    h.c.quotes.set('sh000001', quote('sh000001', '上证指数', '11.30', '0.89', '20261209145959'));
+    h.c.publish();
+    assert.match(h.c.status.text, /未更新/);
+    assert.match(h.c.status.tooltip.value, /行情未更新/);
+    h.c.quotes.set('sh000001', quote('sh000001', '上证指数', '11.31', '0.98', '20261209150100'));
+    h.c.publish();
+    assert.doesNotMatch(h.c.status.text, /未更新/);
+    assert.match(h.c.status.tooltip.value, /最近交易日收盘行情/);
+    assert.doesNotMatch(h.c.status.tooltip.value, /来自缓存/);
+    assert.equal(h.calls(), 0);
+  } finally {
+    h.c.dispose();
+  }
+});
+
+test('A股底部指数和自选保留价格、涨跌幅和颜色，去掉方向图标', () => {
+  const h = setup({ 'aShareTurnover.stocks.symbols': ['sh600519'] });
+  try {
+    for (const [symbol, percent, color] of [
+      ['sh000001', '2.34', 'charts.red'],
+      ['sh600519', '-1.23', 'charts.green'],
+      ['sh600519', '0', undefined]
+    ]) {
+      h.c.config.selected = symbol;
+      h.c.quotes.set(symbol, quote(symbol, symbol === 'sh000001' ? '上证指数' : '贵州茅台', '11.30', percent));
+      h.c.publish();
+      assert.match(
+        h.c.status.text,
+        new RegExp(`11\\.30 \\(${percent === '2.34' ? '\\+2\\.34%' : percent === '-1.23' ? '-1\\.23%' : '0\\.00%'}\\)`)
+      );
+      assert.doesNotMatch(h.c.status.text, /\$\(triangle-|\$\(dash\)/);
+      assert.equal(h.c.status.color?.id, color);
+    }
+    h.c.quotes.set('sh600519', quote('sh600519', '贵州茅台', '11.30', '0', '20261026150000'));
+    h.setNow('2026-10-27T09:00:00+08:00');
+    h.c.publish();
+    assert.match(h.c.status.text, /11\.30 \(0\.00%\) · 待今日行情/);
+    assert.doesNotMatch(h.c.status.text, /\$\(dash\)/);
+  } finally {
+    h.c.dispose();
+  }
+});
+
 test('自选配色即时同步 A 股港美股和状态栏，不重复请求行情；默认和中性色可恢复', async () => {
   const h = setup({
     'aShareTurnover.stocks.symbols': ['sh600519', 'sz000001'],
@@ -131,7 +262,8 @@ test('自选配色即时同步 A 股港美股和状态栏，不重复请求行�
     assert.equal(up().id, 'chevron-up');
     assert.equal(down().id, 'chevron-down');
     assert.equal(h.c.status.color, undefined);
-    assert.match(h.c.status.text, /triangle-up/);
+    assert.match(h.c.status.text, /\(\+0\.89%\)/);
+    assert.doesNotMatch(h.c.status.text, /\$\(triangle-/);
     await h.c.updateSetting('stocks.colorMode', 'redUpGreenDown');
     assert.equal(up().dark, 'file:///extension/media/trend-up-dark.svg');
     assert.equal(h.c.status.color.id, 'charts.red');

@@ -242,6 +242,70 @@ test('午休重启展示当天缓存温度和时间，失败仍保留，新行�
   }
 });
 
+test('收盘缓存重启及手动失败不报未更新，悬浮保留时间和错误且盘外不请求', async () => {
+  let calls = 0;
+  const {
+    controller: original,
+    store,
+    setNow
+  } = setup(async () => {
+    calls++;
+    throw new Error('网络断开');
+  });
+  const closing = temperatureSnapshot('2026-12-09T17:16:37+08:00');
+  closing.comparisonTime = '15:00';
+  closing.sameTime.current = closing.amount;
+  closing.markets[0].timestamp = '20261209161427';
+  closing.markets[1].timestamp = '20261209161451';
+  store.set('snapshot', closing);
+  store.set('temperatureLastValidSnapshot', closing);
+  let restored;
+  try {
+    setNow('2026-12-09T18:00:00+08:00');
+    restored = new TurnoverController(original.context, original.provider, original.now);
+    restored.start();
+    assert.equal(calls, 0);
+    assert.equal(restored.state.cached, true);
+    assert.doesNotMatch(restored.item.text, /warning|行情未更新/);
+    assert.match(restored.item.tooltip.value, /收盘缓存/);
+    assert.match(restored.item.tooltip.value, /17:16:37/);
+    assert.equal(restored.temperatureItem.text, '65℃ 偏热');
+    assert.match(restored.temperatureItem.tooltip.value, /缓存：2026-12-09 17:16:37/);
+    assert.doesNotMatch(restored.temperatureItem.tooltip.value, /当前温度未更新/);
+    assert.equal(restored.temperatureResult.score, null, '缓存不能供AI冒充实时温度');
+    assert.match(restored.temperatureChartData().current.reason, /缓存：2026-12-09 17:16:37/);
+
+    await restored.refresh(true);
+    assert.equal(calls, 1);
+    assert.equal(restored.state.error, '网络断开');
+    assert.doesNotMatch(restored.item.text, /warning|行情未更新/);
+    assert.match(restored.item.tooltip.value, /请求失败：网络断开/);
+    assert.equal(restored.temperatureItem.text, '65℃ 偏热');
+    assert.match(restored.temperatureItem.tooltip.value, /最近一次请求失败：网络断开/);
+    assert.doesNotMatch(restored.temperatureItem.tooltip.value, /当前温度未更新/);
+
+    restored.config.temperature.statusBarMode = 'breadth';
+    restored.render();
+    assert.equal(restored.temperatureItem.text, '涨1100 跌700');
+    assert.match(restored.temperatureItem.tooltip.value, /收盘缓存/);
+    assert.match(restored.temperatureItem.tooltip.value, /网络断开/);
+
+    setNow('2026-12-10T08:59:59+08:00');
+    await restored.tick();
+    assert.equal(calls, 1);
+    assert.doesNotMatch(restored.item.text, /warning|行情未更新/);
+    assert.equal(restored.temperatureItem.text, '涨1100 跌700');
+    setNow('2026-12-10T09:00:00+08:00');
+    await restored.tick();
+    assert.equal(calls, 1);
+    assert.match(restored.item.text, /0\.00亿/);
+    assert.match(restored.temperatureItem.text, /缓存/);
+  } finally {
+    restored?.dispose();
+    original.dispose();
+  }
+});
+
 test('盘后可从仅存的温度曲线恢复缓存，跨日与未来记录不冒充当天温度', async () => {
   let calls = 0;
   const {

@@ -286,7 +286,7 @@ class TurnoverController {
       this.state.cached = false;
       this.temperatureHistory.rollover(clock.date);
       if (this.config.temperature.enabled) {
-        const result = marketTemperature(snapshot, this.state, clock, this.now());
+        const result = marketTemperature(snapshot, this.state, clock, this.now(), this.config.additionalClosedDates);
         this.temperatureHistory.record(result, snapshot.fetchedAt);
         if (result.score !== null) this.rememberTemperatureSnapshot(snapshot);
         await this.temperatureHistory.flush();
@@ -375,19 +375,32 @@ class TurnoverController {
       }
       return;
     }
-    this.temperatureResult = marketTemperature(this.snapshot, this.state, clock, now);
+    this.temperatureResult = marketTemperature(
+      this.snapshot,
+      this.state,
+      clock,
+      now,
+      this.config.additionalClosedDates
+    );
     // Keep temperatureResult live-only: AI and alerts must not mistake restored data for a fresh reading.
     const display =
       this.config.temperature.statusBarMode === 'temperature'
         ? this.temperatureDisplay(this.temperatureResult, now)
         : this.temperatureResult;
+    const breadth = marketBreadth(this.snapshot, this.state, clock, now, this.config.additionalClosedDates);
     const result = temperatureView(display, {
         ...this.config.temperature,
-        breadth: marketBreadth(this.snapshot, this.state, clock, now)
+        breadth
       }),
       previous = this.temperatureRendered;
-    if (display.cached && this.temperatureResult.reason) {
+    if (display.cached && !display.closedSnapshot && this.temperatureResult.reason) {
       const message = `当前温度未更新：${this.temperatureResult.reason}`;
+      result.markdown += `\n\n${message}`;
+      result.detail += `\n\n${message}`;
+      result.accessibility += ` ${message}`;
+    }
+    if ((display.closedSnapshot || breadth.closedSnapshot) && this.state.error) {
+      const message = `最近一次请求失败：${this.state.error}。`;
       result.markdown += `\n\n${message}`;
       result.detail += `\n\n${message}`;
       result.accessibility += ` ${message}`;
@@ -410,7 +423,7 @@ class TurnoverController {
     }
   }
 
-  /** Restore a same-day reading for display without changing the real-time result. */
+  /** Restore a verifiable reading for display without changing the real-time result. */
   temperatureDisplay(result, now) {
     if (result.score !== null || this.state.paused) return result;
     return (
@@ -439,7 +452,8 @@ class TurnoverController {
         this.temperatureSnapshot,
         { paused: false, cached: false, error: '' },
         session(captured, this.config.additionalClosedDates),
-        captured
+        captured,
+        this.config.additionalClosedDates
       );
       if (previous.score !== null) return;
     }
@@ -456,15 +470,21 @@ class TurnoverController {
     const live =
       !this.config.enabled || !this.config.temperature.enabled
         ? { score: null, label: '已停用', reason: '温度或成交额模块已停用，当前曲线保留已采集记录。' }
-        : marketTemperature(this.snapshot, this.state, clock, now);
+        : marketTemperature(this.snapshot, this.state, clock, now, this.config.additionalClosedDates);
     const result = this.config.enabled && this.config.temperature.enabled ? this.temperatureDisplay(live, now) : live;
     const reason = result.cached
-      ? `缓存：${result.date} ${result.cacheTime}（北京时间）。${result.reason || live.reason || ''}`
+      ? `缓存：${result.cacheDate || result.date} ${result.cacheTime}（北京时间）。${
+          result.closedSnapshot
+            ? this.state.error
+              ? `最近一次请求失败：${this.state.error}。`
+              : ''
+            : result.reason || live.reason || ''
+        }`
       : result.reason;
     return {
       ...this.temperatureHistory.data(),
       current: { score: result.score, label: result.label, reason },
-      breadth: marketBreadth(this.snapshot, this.state, clock, now),
+      breadth: marketBreadth(this.snapshot, this.state, clock, now, this.config.additionalClosedDates),
       statusBarMode: this.config.temperature.statusBarMode,
       phase: PHASE_LABELS[clock.phase]
     };
@@ -479,15 +499,19 @@ class TurnoverController {
   showTemperatureDetails() {
     const now = this.now(),
       clock = session(now, this.config.additionalClosedDates);
-    const live = marketTemperature(this.snapshot, this.state, clock, now);
+    const live = marketTemperature(this.snapshot, this.state, clock, now, this.config.additionalClosedDates);
     const result = this.temperatureDisplay(live, now);
     const details = temperatureView(result, {
       ...this.config.temperature,
-      breadth: marketBreadth(this.snapshot, this.state, clock, now)
+      breadth: marketBreadth(this.snapshot, this.state, clock, now, this.config.additionalClosedDates)
     }).detail;
     this.temperatureOutput.clear();
     this.temperatureOutput.appendLine(
-      result.cached && live.reason ? `${details}\n\n当前温度未更新：${live.reason}` : details
+      result.cached && result.closedSnapshot && this.state.error
+        ? `${details}\n\n最近一次请求失败：${this.state.error}。`
+        : result.cached && !result.closedSnapshot && live.reason
+          ? `${details}\n\n当前温度未更新：${live.reason}`
+          : details
     );
     this.temperatureOutput.show();
   }

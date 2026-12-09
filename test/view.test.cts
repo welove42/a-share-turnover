@@ -14,6 +14,17 @@ const snapshot = () =>
   );
 const config = { comparisonMode: 'sameTime', showDifferenceAmount: true, colorMode: 'neutral' };
 
+function closeSnapshot(date, fetchedAt = `${date}T17:16:37+08:00`) {
+  const value = snapshot();
+  value.date = date;
+  value.fetchedAt = new Date(fetchedAt).toISOString();
+  value.comparisonTime = '15:00';
+  value.sameTime.current = value.amount;
+  value.markets[0].timestamp = `${date.replaceAll('-', '')}161427`;
+  value.markets[1].timestamp = `${date.replaceAll('-', '')}161451`;
+  return value;
+}
+
 test('精简状态栏只显示成交量、缩放量和可选差额，同刻时间与收盘状态留在悬浮', () => {
   const result = view(snapshot(), {}, config, session(NOW), NOW);
   assert.equal(result.text, '$(graph) 400.00亿 | +99.00% (+198.00亿)');
@@ -25,13 +36,77 @@ test('精简状态栏只显示成交量、缩放量和可选差额，同刻时�
   assert.match(result.markdown, /不含北交所/);
   assert.equal(result.color, undefined);
   const closed = new Date('2026-10-26T16:00:00+08:00');
-  const afterClose = view(snapshot(), {}, config, session(closed), closed);
+  const final = closeSnapshot('2026-10-26', '2026-10-26T15:10:00+08:00');
+  final.markets.forEach((market) => (market.timestamp = '20261026150000'));
+  const afterClose = view(final, {}, config, session(closed), closed);
   assert.equal(afterClose.text, result.text);
   assert.match(afterClose.markdown, /已收盘/);
   assert.equal(
     view(snapshot(), {}, { ...config, showDifferenceAmount: false }, session(NOW), NOW).text,
     '$(graph) 400.00亿 | +99.00%'
   );
+});
+
+test('确认的收盘缓存跨日、周末及额外休市保持正常展示，错误和真实时间留在悬浮', () => {
+  const cases = [
+    ['2026-12-09', '2026-12-09T18:00:00+08:00', []],
+    ['2026-12-09', '2026-12-10T08:59:59+08:00', []],
+    ['2026-10-30', '2026-10-31T12:00:00+08:00', []],
+    ['2026-10-30', '2026-11-02T12:00:00+08:00', ['2026-11-02']],
+    ['2026-10-30', '2026-11-03T08:59:59+08:00', ['2026-11-02']]
+  ];
+  for (const [date, time, closedDates] of cases) {
+    const now = new Date(time);
+    const result = view(
+      closeSnapshot(date),
+      { cached: true, error: '网络断开' },
+      { ...config, additionalClosedDates: closedDates },
+      session(now, closedDates),
+      now
+    );
+    assert.doesNotMatch(result.text, /warning|行情未更新/, time);
+    assert.match(result.text, /400\.00亿/, time);
+    assert.match(result.markdown, /收盘缓存/, time);
+    assert.match(result.markdown, /请求失败：网络断开/, time);
+    assert.match(result.markdown, /17:16:37/, time);
+    assert.match(result.markdown, /16:14:27/, time);
+  }
+  const morning = new Date('2026-11-03T09:00:00+08:00');
+  const reset = view(
+    closeSnapshot('2026-10-30'),
+    { cached: true },
+    { ...config, additionalClosedDates: ['2026-11-02'] },
+    session(morning, ['2026-11-02']),
+    morning
+  );
+  assert.match(reset.text, /0\.00亿/);
+  assert.doesNotMatch(reset.text, /400\.00亿/);
+});
+
+test('收盘后采集但行情不完整、日期不是最近交易日或行情时间异常，仍提示未更新', () => {
+  const now = new Date('2026-12-09T18:00:00+08:00');
+  const variants = [
+    (value) => (value.markets[1].timestamp = '20261209145959'),
+    (value) => (value.comparisonTime = '14:59'),
+    (value) => (value.sameTime = null),
+    (value) => (value.sameTime.current = value.amount * 0.98),
+    (value) => (value.fetchedAt = new Date('2026-12-09T14:59:59+08:00').toISOString()),
+    (value) => (value.markets[1].timestamp = '20261209171638'),
+    (value) => (value.markets[1].timestamp = '20261209169900')
+  ];
+  for (const mutate of variants) {
+    const value = closeSnapshot('2026-12-09');
+    mutate(value);
+    for (const state of [{ cached: true }, {}]) {
+      const result = view(value, state, config, session(now), now);
+      assert.match(result.text, /warning.*行情未更新/);
+      assert.match(result.markdown, /尚未取得可确认的最近交易日收盘行情/);
+    }
+  }
+  const older = closeSnapshot('2026-12-08');
+  const result = view(older, { cached: true }, config, session(now), now);
+  assert.match(result.text, /待获取.*等待今日行情/);
+  assert.doesNotMatch(result.text, /400\.00亿/);
 });
 
 test('全天口径明确标注，使用全天的差额与百分比', () => {
