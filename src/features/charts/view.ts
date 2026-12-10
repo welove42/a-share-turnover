@@ -109,7 +109,6 @@ function chartHtml(webview, context, symbol, token, mode = 'intraday') {
                       <button type="button" id="zoom-in" aria-label="放大K线" title="放大K线（Ctrl + 滚轮向上）">＋</button
                       ><button type="button" id="zoom-out" aria-label="缩小K线" title="缩小K线（Ctrl + 滚轮向下）">−</button>
                     </div>
-                    <button type="button" id="sidebar-toggle" aria-expanded="true" aria-controls="chart-sidebar">收起数据</button>
                   </div>
                 </div>
                 <div id="history-tools" class="history-tools" role="group" aria-label="历史走势" hidden>

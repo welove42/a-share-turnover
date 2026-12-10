@@ -88,10 +88,6 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
       }
     };
     // Mirror the initial markup for controls whose state can also be changed by script.
-    if (id === 'sidebar-toggle') {
-      attrs.set('aria-expanded', 'true');
-      ownText = '收起数据';
-    }
     if (id === 'visible-range') value.hidden = true;
     Object.defineProperty(value, 'textContent', {
       get: () => ownText + value.children.map((child) => child.textContent || '').join(''),
@@ -328,7 +324,7 @@ const longHistory = Array.from({ length: 4400 }, (_, i) => ({
 }));
 const historyData = (bars) => ({ symbol: 'sh600105', mode: 'daily', adjustment: '前复权', bars });
 
-test('行情侧栏收起和展开只改变布局，图表定位、弹幕和周期保持可用', () => {
+test('行情数据与图表定位、弹幕和周期联动不额外请求行情', () => {
   const p = page({ mode: 'daily' });
   p.receive({ type: 'select-mode', mode: 'daily' });
   p.receive({ type: 'data', data: historyData(sampleBars) });
@@ -340,42 +336,25 @@ test('行情侧栏收起和展开只改变布局，图表定位、弹幕和周�
     status: 'ready',
     items: [{ id: '1', text: '这是一条股评', source: '股吧' }]
   });
-  const toggle = p.nodes.get('sidebar-toggle');
-  const sidebar = p.nodes.get('chart-sidebar');
-  const layout = p.nodes.get('chart-layout');
   const plot = p.nodes.get('plot');
   const closeLine = () => descendants(p.nodes.get('svg')).find((n) => n.getAttribute('class') === 'selected-close-line');
   const messages = p.messages.length;
   const writes = p.writes.length;
   const range = p.nodes.get('range-info').textContent;
   const plotted = rendered(p).length;
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(toggle.textContent, '收起数据');
-  assert.equal(sidebar.hidden, false);
-  assert.equal(layout.classList.contains('sidebar-collapsed'), false);
-
-  toggle.click();
-  assert.equal(sidebar.hidden, true);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(toggle.textContent, '显示数据');
-  assert.equal(layout.classList.contains('sidebar-collapsed'), true);
   assert.equal(p.buttons.daily.getAttribute('aria-pressed'), 'true');
-  assert.equal(p.nodes.get('range-info').textContent, range);
-  assert.equal(rendered(p).length, plotted);
   assert.match(p.nodes.get('local-comments').textContent, /这是一条股评/);
   plot.dispatch('pointermove', { clientX: 68, clientY: 100 });
   assert.equal(closeLine().getAttribute('visibility'), 'visible');
   const selected = p.nodes.get('detail').textContent;
   plot.dispatch('keydown', { key: 'ArrowRight' });
   assert.notEqual(p.nodes.get('detail').textContent, selected);
-  const keyboardSelected = p.nodes.get('detail').textContent;
-
-  toggle.click();
-  assert.equal(sidebar.hidden, false);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(toggle.textContent, '收起数据');
-  assert.equal(layout.classList.contains('sidebar-collapsed'), false);
-  assert.equal(p.nodes.get('detail').textContent, keyboardSelected);
+  assert.equal(p.nodes.get('range-info').textContent, range);
+  assert.equal(rendered(p).length, plotted);
+  assert.match(p.nodes.get('local-comments').textContent, /这是一条股评/);
+  plot.dispatch('pointerleave');
+  assert.equal(closeLine().getAttribute('visibility'), 'hidden');
+  assert.match(p.nodes.get('detail').textContent, new RegExp(sampleBars.at(-1).time));
   assert.equal(p.messages.length, messages);
   assert.equal(p.writes.length, writes);
 });
@@ -487,7 +466,6 @@ test('弹幕或侧栏控件缺失、弹幕初始化失败时，主图仍就绪�
   for (const broken of [
     { missing: ['local-comments', 'web-comments', 'comment-controls', 'comment-toggle'] },
     { missing: ['comment-status'] },
-    { missing: ['chart-layout', 'chart-sidebar', 'sidebar-toggle', 'visible-range'], expectedComments: true },
     { missing: ['visible-range'], expectedComments: true },
     { failBinding: 'comment-toggle' }
   ]) {
@@ -628,12 +606,9 @@ test('ETF 顶部独立展示折溢价和 IOPV，历史悬停不改变最新参�
   assert.match(box.textContent, /无独立更新时间/);
   const before = box.textContent;
   const messages = p.messages.length;
-  p.nodes.get('sidebar-toggle').click();
-  p.nodes.get('sidebar-toggle').click();
-  assert.equal(box.textContent, before);
-  assert.equal(p.messages.length, messages);
   p.nodes.get('plot').dispatch('pointermove', { clientX: 77, clientY: 100 });
   assert.equal(box.textContent, before);
+  assert.equal(p.messages.length, messages);
   assert.doesNotMatch(p.nodes.get('chart-tooltip').textContent, /IOPV|溢价/);
   assert.ok(descendants(box).some((n) => n.className === 'detail-value rising'));
   p.receive({ type: 'data', data: { ...d, etf: { ...etf, premiumRate: -0.11 } } });

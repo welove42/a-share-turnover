@@ -6,7 +6,7 @@ body { margin: 0; color: var(--vscode-foreground, #d9e1ee); background: var(--vs
 #quote { font-size: 16px; font-variant-numeric: tabular-nums; }
 #turnover { color: var(--vscode-descriptionForeground, #9caec5); font-variant-numeric: tabular-nums; }
 select { font: inherit; border: 1px solid var(--vscode-dropdown-border, #49596e); border-radius: 4px; color: var(--vscode-dropdown-foreground, #e6edf6); background: var(--vscode-dropdown-background, #253247); cursor: pointer; }
-select:focus-visible, #plot:focus-visible, .period-tools button:focus-visible, .indicator-tools button:focus-visible, .zoom-tools button:focus-visible, #sidebar-toggle:focus-visible { outline: 2px solid var(--vscode-focusBorder, #55b1ef); outline-offset: 2px; }
+select:focus-visible, #plot:focus-visible, .period-tools button:focus-visible, .indicator-tools button:focus-visible, .zoom-tools button:focus-visible { outline: 2px solid var(--vscode-focusBorder, #55b1ef); outline-offset: 2px; }
 .period-tools button:focus-visible, .indicator-tools button:focus-visible, .zoom-tools button:focus-visible { outline-offset: 0; }
 select:focus { border-color: var(--vscode-focusBorder, #55b1ef); outline: none; box-shadow: none; }
 .note { color: var(--vscode-descriptionForeground, #9caec5); font-size: 12px; line-height: 1.7; }
@@ -30,11 +30,8 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) #eastmoney { filter: 
 .chart-tools { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; min-height: 33px; }
 #chart-layout { display: flex; flex-direction: column; gap: 0 18px; }
 #chart-sidebar, #chart-main { min-width: 0; }
-#chart-layout.sidebar-collapsed > #chart-sidebar { display: none; }
 .chart-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .chart-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 5px 0; }
-#sidebar-toggle { font: inherit; padding: 4px 10px; color: var(--vscode-foreground, #d9e1ee); background: transparent; border: 1px solid var(--vscode-panel-border, #354053); border-radius: 4px; cursor: pointer; }
-#sidebar-toggle:hover { background: var(--vscode-toolbar-hoverBackground, #ffffff14); }
 .zoom-tools { display: flex; gap: 4px; }
 .zoom-tools button { font: inherit; font-size: 16px; line-height: 1; width: 30px; height: 28px; color: var(--vscode-foreground, #d9e1ee); background: transparent; border: 1px solid var(--vscode-panel-border, #354053); border-radius: 4px; cursor: pointer; }
 .zoom-tools button:hover:not(:disabled) { background: var(--vscode-toolbar-hoverBackground, #ffffff14); }
@@ -102,7 +99,7 @@ svg text.selected-close-label { fill: var(--vscode-foreground, #d9e1ee); font-si
 .note { margin: 7px 0; }
 @media (min-width: 1200px) {
   #chart-layout { flex-direction: row-reverse; align-items: flex-start; }
-  #chart-sidebar { flex: 0 0 300px; overflow-wrap: anywhere; }
+  #chart-sidebar { flex: 0 0 clamp(400px, 32%, 460px); overflow-wrap: anywhere; }
   #chart-main { flex: 1 1 0; }
   #chart-sidebar .detail-row { flex-wrap: wrap; }
 }

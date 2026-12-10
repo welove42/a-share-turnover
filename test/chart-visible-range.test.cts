@@ -159,7 +159,7 @@ function chart({ missing = [] } = {}) {
   };
 }
 
-test('侧栏跟随可见K线缩放，本地收起并合并尺寸变化重绘，不请求行情', () => {
+test('侧栏跟随可见K线缩放，合并尺寸变化重绘且不请求行情', () => {
   const p = chart(),
     data = {
       symbol: 'sh600105',
@@ -175,27 +175,13 @@ test('侧栏跟随可见K线缩放，本地收起并合并尺寸变化重绘，�
     };
   p.receive({ type: 'select-mode', mode: 'daily' });
   p.receive({ type: 'data', data });
-  const panel = p.nodes.get('visible-range'),
-    toggle = p.nodes.get('sidebar-toggle'),
-    sidebar = p.nodes.get('chart-sidebar'),
-    layout = p.nodes.get('chart-layout');
+  const panel = p.nodes.get('visible-range');
   assert.equal(panel.hidden, false);
   assert.match(panel.textContent, /日K.*2026-03-02 至 2026-03-31.*前复权/);
   assert.match(panel.textContent, /区间最高199\.00（2026-03-31）.*区间最低150\.00（2026-03-02）/);
   assert.match(panel.textContent, /首根至末根收盘价/);
   const before = p.messages.length,
     initialRange = p.nodes.get('range-info').textContent;
-  toggle.click();
-  assert.equal(sidebar.hidden, true);
-  assert.equal(layout.classList.contains('sidebar-collapsed'), true);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(toggle.textContent, '显示数据');
-  toggle.click();
-  assert.equal(sidebar.hidden, false);
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(toggle.textContent, '收起数据');
-  assert.equal(p.messages.length, before);
-  assert.equal(p.nodes.get('range-info').textContent, initialRange);
   const svg = p.nodes.get('svg');
   const replaceChildren = svg.replaceChildren;
   let draws = 0;
@@ -242,7 +228,7 @@ test('切换周期、非保留式加载或无数据会清除旧统计，缺少�
   assert.equal(panel.hidden, true);
   p.receive({ type: 'data', data: { ...data, mode: 'daily', bars: [] } });
   assert.equal(panel.hidden, true);
-  const incomplete = chart({ missing: ['visible-range', 'chart-sidebar', 'chart-layout', 'sidebar-toggle'] });
+  const incomplete = chart({ missing: ['visible-range'] });
   assert.doesNotThrow(() => incomplete.receive({ type: 'data', data }));
   assert.ok(incomplete.nodes.get('svg').children.length);
 });

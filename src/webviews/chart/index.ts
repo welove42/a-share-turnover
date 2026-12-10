@@ -128,10 +128,7 @@ import * as marketIndicators from '../../shared/indicators';
   const saved = vscode.getState() || {};
   const periodButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-period]')];
   const indicatorButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-indicator]')];
-  // Optional so a missing new layout node never prevents the original chart from loading.
-  const sidebar = document.getElementById('chart-sidebar');
-  const chartLayout = document.getElementById('chart-layout');
-  const sidebarToggle = document.getElementById('sidebar-toggle');
+  // Optional so a missing range panel never prevents the original chart from loading.
   const rangePanel = document.getElementById('visible-range');
   let mode = 'intraday',
     data: ChartData | null = null,
@@ -186,16 +183,6 @@ import * as marketIndicators from '../../shared/indicators';
     timestamp
       ? `${timestamp.slice(0, 4)}-${timestamp.slice(4, 6)}-${timestamp.slice(6, 8)} ${timestamp.slice(8, 10)}:${timestamp.slice(10, 12)}:${timestamp.slice(12, 14)}`
       : '';
-  if (sidebar && chartLayout && sidebarToggle) {
-    sidebarToggle.addEventListener('click', () => {
-      const collapsed = !sidebar.hidden;
-      sidebar.hidden = collapsed;
-      if (collapsed) chartLayout.classList.add('sidebar-collapsed');
-      else chartLayout.classList.remove('sidebar-collapsed');
-      sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
-      sidebarToggle.textContent = collapsed ? '显示数据' : '收起数据';
-    });
-  }
   function clearVisibleRange() {
     rangeSignature = '';
     if (!rangePanel) return;
