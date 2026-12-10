@@ -78,6 +78,10 @@ export function withLiveQuote<
     previousClose: q.previousClose,
     dailyHigh: q.high,
     dailyLow: q.low,
+    dailyPreviousClose:
+      typeof q.previousClose === 'number' && Number.isFinite(q.previousClose) && q.previousClose > 0
+        ? q.previousClose
+        : null,
     dailyQuoteTimestamp: q.timestamp,
     turnoverRate: q.turnoverRate,
     turnoverTimestamp: q.timestamp

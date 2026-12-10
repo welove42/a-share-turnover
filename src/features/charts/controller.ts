@@ -550,7 +550,16 @@ class ChartController {
                     (range.dailyHigh !== null || range.dailyLow !== null) &&
                     (!data.dailyQuoteTimestamp || quote.timestamp >= data.dailyQuoteTimestamp)
                   )
-                    Object.assign(patch, range, { dailyQuoteTimestamp: quote.timestamp });
+                    Object.assign(patch, range, {
+                      dailyQuoteTimestamp: quote.timestamp,
+                      // Never combine the fallback high/low with a different quote's previous close.
+                      dailyPreviousClose:
+                        typeof quote.previousClose === 'number' &&
+                        Number.isFinite(quote.previousClose) &&
+                        quote.previousClose > 0
+                          ? quote.previousClose
+                          : null
+                    });
                 }
                 if (Object.keys(patch).length) enrich(patch);
                 if (needsLive && typeof this.provider.withQuote === 'function') {

@@ -60,10 +60,13 @@ function metadata(data, symbol) {
   const validQuote = validQuoteTime && q[2] === symbol.slice(2);
   const rate = eligible && validQuote ? turnoverRate(q[38]) : null;
   const extremes = validQuote ? dailyExtremes(q[33], q[34]) : { dailyHigh: null, dailyLow: null };
+  const previousClose = Number(q[4]);
   return {
     name: typeof q[1] === 'string' ? q[1].slice(0, 100) : symbol,
     timestamp,
-    previousClose: Number(q[4]) > 0 ? Number(q[4]) : null,
+    previousClose: previousClose > 0 ? previousClose : null,
+    // Keep the denominator paired with the same quote as the daily high/low.
+    dailyPreviousClose: validQuote && Number.isFinite(previousClose) && previousClose > 0 ? previousClose : null,
     turnoverApplicable: eligible,
     turnoverRate: rate,
     turnoverTimestamp: rate === null ? null : timestamp,

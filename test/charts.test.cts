@@ -375,6 +375,54 @@ test('图表报价缺少当日最高最低时异步获取，失败及过时行�
     h.c.dispose();
   }
 });
+test('补充日高低时振幅昨收采用同一份备用报价，缺失时不借用旧昨收', async () => {
+  for (const quotePreviousClose of [10, null]) {
+    const h = setup((symbol, mode) => ({
+      symbol,
+      mode,
+      name: '测试股',
+      date: '2026-11-02',
+      bars: [{ close: 10 }],
+      previousClose: 8,
+      dailyHigh: null,
+      dailyLow: null,
+      dailyPreviousClose: 8,
+      dailyQuoteTimestamp: null
+    }));
+    let finish;
+    let calls = 0;
+    h.c.quoteProvider = {
+      load: () => {
+        calls++;
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }
+    };
+    try {
+      await h.c.open('600519');
+      const s = h.c.panels.get('sh600519');
+      const pending = h.mode(s, 'intraday');
+      await new Promise(setImmediate);
+      assert.equal(s.panel.webview.messages.at(-1).data.dailyHigh, null, '备用报价不能阻塞首次显示图表');
+      finish({
+        quotes: new Map([
+          ['sh600519', { high: 12, low: 9, previousClose: quotePreviousClose, timestamp: '20261102113234' }]
+        ])
+      });
+      await pending;
+      assert.equal(calls, 1);
+      assert.equal(s.data.previousClose, 8);
+      assert.equal(s.data.dailyHigh, 12);
+      assert.equal(s.data.dailyLow, 9);
+      assert.equal(s.data.dailyPreviousClose, quotePreviousClose);
+      assert.equal(s.data.dailyQuoteTimestamp, '20261102113234');
+      assert.equal(s.panel.webview.messages.at(-1).data.dailyPreviousClose, quotePreviousClose);
+    } finally {
+      h.c.dispose();
+    }
+  }
+});
 test('备用报价日期早于已有最高价时不会混用不同快照', async () => {
   const h = setup((symbol, mode) => ({
     symbol,

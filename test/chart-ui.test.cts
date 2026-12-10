@@ -767,6 +767,141 @@ test('分时高低与K线放在相同数据组，颜色按前收比较，历史�
   assert.match(p.nodes.get('chart-tooltip').textContent, /高 11\.61.*低 9\.61/);
 });
 
+test('分时当日振幅使用同一报价的全天高低和昨收，悬停分钟不改变结果或请求行情', () => {
+  const p = page();
+  const bars = [10, 11, 10.5].map((close, i) => ({
+    time: `093${i}`,
+    open: close,
+    high: close,
+    low: close,
+    close,
+    volume: 100
+  }));
+  const data = {
+    symbol: p.document.body.dataset.symbol,
+    mode: 'intraday',
+    date: '2026-11-02',
+    previousClose: 8,
+    dailyHigh: 12,
+    dailyLow: 9,
+    dailyPreviousClose: 10,
+    dailyQuoteTimestamp: '20261102113234',
+    bars
+  };
+  const amplitude = () =>
+    descendants(p.nodes.get('detail')).find(
+      (node) => node.className === 'detail-row' && node.children[0].textContent.includes('当日振幅')
+    )?.children[1].textContent;
+
+  p.receive({ type: 'data', data });
+  assert.equal(amplitude(), '30.00%', '分母使用高低价同一快照的昨收，而非采样价或另一报价的昨收');
+  const messages = p.messages.length;
+  const writes = p.writes.length;
+  const plot = p.nodes.get('plot');
+  plot.dispatch('pointermove', { clientX: 68, clientY: 100 });
+  assert.match(p.nodes.get('detail').textContent, /2026-11-02 09:30/);
+  assert.equal(amplitude(), '30.00%');
+  assert.match(p.nodes.get('chart-tooltip').textContent, /当日振幅（最新） 30\.00%/);
+  plot.dispatch('pointermove', { clientX: 967, clientY: 100 });
+  assert.match(p.nodes.get('detail').textContent, /2026-11-02 09:32/);
+  assert.equal(amplitude(), '30.00%');
+  plot.dispatch('pointerleave');
+  assert.equal(amplitude(), '30.00%');
+  assert.equal(p.messages.length, messages);
+  assert.equal(p.writes.length, writes);
+
+  for (const patch of [
+    { dailyHigh: null },
+    { dailyLow: null },
+    { dailyHigh: 8, dailyLow: 9 },
+    { dailyHigh: Number.NaN },
+    { dailyLow: 0 },
+    { dailyPreviousClose: null },
+    { dailyPreviousClose: 0 },
+    { dailyPreviousClose: -1 },
+    { dailyPreviousClose: Infinity },
+    { dailyQuoteTimestamp: null },
+    { dailyQuoteTimestamp: '20261030150000' }
+  ]) {
+    p.receive({ type: 'data', data: { ...data, ...patch } });
+    assert.equal(amplitude(), '—', JSON.stringify(patch));
+  }
+  p.receive({ type: 'data', data: { ...data, dailyHigh: 10, dailyLow: 10 } });
+  assert.equal(amplitude(), '0.00%', '最高价和最低价相同时振幅可以为零');
+});
+
+test('五日分时的历史日期不能套用最新一日的振幅，切回最新日后恢复', () => {
+  const p = page({ mode: 'intraday5' });
+  p.receive({ type: 'select-mode', mode: 'intraday5' });
+  const dates = ['2026-10-30', '2026-11-02'];
+  const bars = dates.map((date, dayIndex) => ({
+    date,
+    dayIndex,
+    time: `${date} 09:30`,
+    open: 10,
+    high: 10,
+    low: 10,
+    close: 10,
+    previousClose: dayIndex ? 10 : 8,
+    volume: 100
+  }));
+  const data = {
+    symbol: p.document.body.dataset.symbol,
+    mode: 'intraday5',
+    date: dates[1],
+    dates,
+    previousClose: 10,
+    dailyHigh: 12,
+    dailyLow: 9,
+    dailyPreviousClose: 10,
+    dailyQuoteTimestamp: '20261102113234',
+    bars
+  };
+  const amplitude = () =>
+    descendants(p.nodes.get('detail')).find(
+      (node) => node.className === 'detail-row' && node.children[0].textContent.includes('当日振幅')
+    )?.children[1].textContent;
+
+  p.receive({ type: 'data', data });
+  assert.equal(amplitude(), '30.00%');
+  const messages = p.messages.length;
+  const plot = p.nodes.get('plot');
+  plot.dispatch('pointermove', { clientX: 77, clientY: 100 });
+  assert.match(p.nodes.get('detail').textContent, /2026-10-30 09:30/);
+  assert.equal(amplitude(), '—');
+  plot.dispatch('pointermove', { clientX: 960, clientY: 100 });
+  assert.match(p.nodes.get('detail').textContent, /2026-11-02 09:30/);
+  assert.equal(amplitude(), '30.00%');
+  assert.equal(p.messages.length, messages);
+});
+
+test('新增分时振幅后，日K仍按所选K线的前收和高低计算振幅', () => {
+  const p = page({ mode: 'daily' });
+  p.receive({ type: 'select-mode', mode: 'daily' });
+  const bars = [
+    { time: '2026-10-30', open: 10, high: 11, low: 9, close: 10, volume: 100 },
+    { time: '2026-11-02', open: 11, high: 12, low: 9, close: 11, volume: 100 }
+  ];
+  p.receive({
+    type: 'data',
+    data: {
+      symbol: p.document.body.dataset.symbol,
+      mode: 'daily',
+      date: '2026-11-02',
+      dailyHigh: 20,
+      dailyLow: 5,
+      dailyPreviousClose: 20,
+      dailyQuoteTimestamp: '20261102113234',
+      bars
+    }
+  });
+  const row = descendants(p.nodes.get('detail')).find(
+    (node) => node.className === 'detail-row' && node.children[0].textContent.trim() === '振幅'
+  );
+  assert.equal(row.children[1].textContent, '+30.00%');
+  assert.doesNotMatch(p.nodes.get('detail').textContent, /当日振幅/);
+});
+
 test('历史换手率显示获取中、失败原因和缓存来源', () => {
   const p = page({ mode: 'daily' });
   p.receive({ type: 'select-mode', mode: 'daily' });

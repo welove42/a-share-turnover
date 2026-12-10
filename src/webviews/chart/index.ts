@@ -17,6 +17,7 @@ interface ChartData extends EtfReferenceData {
   previousClose: number | null;
   dailyHigh?: number | null;
   dailyLow?: number | null;
+  dailyPreviousClose?: number | null;
   dailyQuoteTimestamp?: string | null;
   turnoverApplicable?: boolean;
   turnoverRate?: number | null;
@@ -980,6 +981,20 @@ import * as marketIndicators from '../../shared/indicators';
       (data.dailyQuoteTimestamp || '').slice(0, 8) === String(selectedDate || '').replaceAll('-', '');
     const dailyHigh = sameQuoteDay ? data.dailyHigh : null,
       dailyLow = sameQuoteDay ? data.dailyLow : null;
+    // Intraday points are samples: their high/low are not the day's extremes.
+    // Use only the previous close paired with the same quote as the daily range.
+    const dailyPreviousClose = sameQuoteDay ? data.dailyPreviousClose : null;
+    const dailyAmplitudeValue =
+      isFiniteNumber(dailyHigh) &&
+      isFiniteNumber(dailyLow) &&
+      isFiniteNumber(dailyPreviousClose) &&
+      dailyLow > 0 &&
+      dailyHigh >= dailyLow &&
+      dailyPreviousClose > 0
+        ? ((dailyHigh - dailyLow) / dailyPreviousClose) * 100
+        : null;
+    const amplitudeLabel = mode === 'intraday5' && selectedDate !== data.date ? '当日振幅' : '当日振幅（最新）';
+    const dailyAmplitudeText = isFiniteNumber(dailyAmplitudeValue) ? `${dailyAmplitudeValue.toFixed(2)}%` : '—';
     const turnLabel =
       mode === 'intraday5' ? (bar.date === data.date ? '当日换手率（最新）' : '当日换手率（全天）') : '换手率';
     const groups = !isIntraday(mode)
@@ -1012,7 +1027,8 @@ import * as marketIndicators from '../../shared/indicators';
           ],
           [
             ['高', priceOrDash(dailyHigh), direction(dailyHigh)],
-            ['低', priceOrDash(dailyLow), direction(dailyLow)]
+            ['低', priceOrDash(dailyLow), direction(dailyLow)],
+            [amplitudeLabel, dailyAmplitudeText]
           ],
           [
             ['涨跌幅', percent(change), change],
@@ -1038,6 +1054,7 @@ import * as marketIndicators from '../../shared/indicators';
           `价格 ${price(bar.close)}　均价 ${priceOrDash(bar.averagePrice)}`,
           changes,
           `日高 ${priceOrDash(dailyHigh)}　日低 ${priceOrDash(dailyLow)}`,
+          `${amplitudeLabel} ${dailyAmplitudeText}`,
           `分钟量 ${volume(bar.volume)}　累计量 ${isFiniteNumber(bar.cumulativeVolume) ? volume(bar.cumulativeVolume) : '—'}`,
           `分钟额 ${amount(bar.amount)}　累计额 ${amount(bar.cumulativeAmount)}`
         ]

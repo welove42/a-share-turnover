@@ -208,6 +208,36 @@ test('最新报价最高最低严格校验代码、时间、价格及高低关�
   assert.equal(parseChart(payload(), symbol, 'daily').dailyLow, null);
 });
 
+test('分时振幅的昨收与最高最低来自同一份经过校验的报价', () => {
+  const q = Array(39).fill('');
+  q[1] = '测试股';
+  q[2] = '600519';
+  q[4] = '10';
+  q[30] = '20261102113234';
+  q[33] = '12';
+  q[34] = '9';
+  const payload = () =>
+    wrap({ data: { date: '20261102', data: ['0930 10 100 100000'] }, qt: { [symbol]: q } });
+  const read = () => parseChart(payload(), symbol, 'intraday');
+  assert.equal(read().dailyHigh, 12);
+  assert.equal(read().dailyLow, 9);
+  assert.equal(read().dailyPreviousClose, 10);
+  assert.equal(read().dailyQuoteTimestamp, '20261102113234');
+
+  for (const value of ['', '0', '-1', 'NaN', 'Infinity']) {
+    q[4] = value;
+    assert.equal(read().dailyPreviousClose, null, `无效昨收 ${value}`);
+  }
+  q[4] = '10';
+  q[2] = '000001';
+  assert.equal(read().dailyPreviousClose, null);
+  assert.equal(read().dailyHigh, null);
+  q[2] = '600519';
+  q[30] = '20260230113234';
+  assert.equal(read().dailyPreviousClose, null);
+  assert.equal(read().dailyLow, null);
+});
+
 test('五日分时按日期升序保留全部分钟、每天重新计算成交量和均价', () => {
   const q = Array(35).fill('');
   q[1] = '测试股';
