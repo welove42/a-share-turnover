@@ -90,55 +90,65 @@ function chartHtml(webview, context, symbol, token, mode = 'intraday') {
           </div>
           <section id="local" ${isWebMode(mode) ? ' hidden' : ''} aria-label="插件内行情图表">
             <div class="chart-tools"><span id="quote"></span><span id="turnover"></span></div>
-            <div class="selected-details" aria-label="行情明细">
-              <section id="etf-reference" aria-label="ETF 最新参考数据" hidden></section>
-              <div id="detail">移动鼠标查看价格、成交量与指标。</div>
-              <p id="history-status" role="status"></p>
-              <p id="average-detail"></p>
-              <p id="indicator-detail"></p>
-            </div>
-            <div class="chart-toolbar">
-              <div class="period-tools" role="group" aria-label="图表周期">${periods}</div>
-              <div id="zoom-tools" class="zoom-tools" role="group" aria-label="K线缩放" hidden>
-                <button type="button" id="zoom-in" aria-label="放大K线" title="放大K线（Ctrl + 滚轮向上）">＋</button
-                ><button type="button" id="zoom-out" aria-label="缩小K线" title="缩小K线（Ctrl + 滚轮向下）">−</button>
-              </div>
-            </div>
-            <div id="history-tools" class="history-tools" role="group" aria-label="历史走势" hidden>
-              <button type="button" id="history-older" title="向前浏览，到达边界时加载更早K线">更早</button>
-              <button type="button" id="history-newer" title="向后浏览已加载K线">较新</button>
-              <button type="button" id="history-all" title="分批加载数据源提供的全部历史">全部历史</button>
-              <button type="button" id="history-latest" title="回到最近180根K线">最新</button>
-            </div>
-            <p id="range-info"></p>
-            <p id="history-progress" role="status" aria-live="polite"></p>
-            <p id="meta"></p>
-            <p id="status" role="status" aria-live="polite">正在加载行情图表…</p>
-            <div id="plot" tabindex="0" role="group" aria-label="行情价格、成交量及技术指标">
-              <svg id="svg" viewBox="0 0 1040 500" aria-hidden="true"></svg>
-              <div id="local-comments" class="danmaku-stage" aria-hidden="true" hidden></div>
-              <div id="indicator-controls" class="indicator-tools" role="group" aria-label="副图指标">
-                <span class="tool-label">副图</span>${indicatorButtons}
-              </div>
-              <div id="indicator-chart"><svg id="indicator-svg" viewBox="0 0 1040 220" aria-hidden="true"></svg></div>
-              <aside id="indicator-guide" aria-label="指标读图说明">
-                <strong id="indicator-guide-title"></strong>
-                <p id="indicator-guide-body"></p>
-                <p id="indicator-guide-context"></p>
+            <div id="chart-layout">
+              <aside id="chart-sidebar">
+                <div class="selected-details" aria-label="行情明细">
+                  <section id="etf-reference" aria-label="ETF 最新参考数据" hidden></section>
+                  <div id="detail">移动鼠标查看价格、成交量与指标。</div>
+                  <p id="history-status" role="status"></p>
+                  <p id="average-detail"></p>
+                  <p id="indicator-detail"></p>
+                </div>
+                <section id="visible-range" aria-label="可见区间统计" hidden></section>
               </aside>
-              <div id="chart-tooltip" hidden></div>
+              <div id="chart-main">
+                <div class="chart-toolbar">
+                  <div class="period-tools" role="group" aria-label="图表周期">${periods}</div>
+                  <div class="chart-actions">
+                    <div id="zoom-tools" class="zoom-tools" role="group" aria-label="K线缩放" hidden>
+                      <button type="button" id="zoom-in" aria-label="放大K线" title="放大K线（Ctrl + 滚轮向上）">＋</button
+                      ><button type="button" id="zoom-out" aria-label="缩小K线" title="缩小K线（Ctrl + 滚轮向下）">−</button>
+                    </div>
+                    <button type="button" id="sidebar-toggle" aria-expanded="true" aria-controls="chart-sidebar">收起数据</button>
+                  </div>
+                </div>
+                <div id="history-tools" class="history-tools" role="group" aria-label="历史走势" hidden>
+                  <button type="button" id="history-older" title="向前浏览，到达边界时加载更早K线">更早</button>
+                  <button type="button" id="history-newer" title="向后浏览已加载K线">较新</button>
+                  <button type="button" id="history-all" title="分批加载数据源提供的全部历史">全部历史</button>
+                  <button type="button" id="history-latest" title="回到最近180根K线">最新</button>
+                </div>
+                <p id="range-info"></p>
+                <p id="history-progress" role="status" aria-live="polite"></p>
+                <p id="meta"></p>
+                <p id="status" role="status" aria-live="polite">正在加载行情图表…</p>
+                <div id="plot" tabindex="0" role="group" aria-label="行情价格、成交量及技术指标">
+                  <svg id="svg" viewBox="0 0 1040 500" aria-hidden="true"></svg>
+                  <div id="local-comments" class="danmaku-stage" aria-hidden="true" hidden></div>
+                  <div id="indicator-controls" class="indicator-tools" role="group" aria-label="副图指标">
+                    <span class="tool-label">副图</span>${indicatorButtons}
+                  </div>
+                  <div id="indicator-chart"><svg id="indicator-svg" viewBox="0 0 1040 220" aria-hidden="true"></svg></div>
+                  <aside id="indicator-guide" aria-label="指标读图说明">
+                    <strong id="indicator-guide-title"></strong>
+                    <p id="indicator-guide-body"></p>
+                    <p id="indicator-guide-context"></p>
+                  </aside>
+                  <div id="chart-tooltip" hidden></div>
+                </div>
+                <p class="note" id="indicator-note"></p>
+                <p class="note">
+                  日 / 周 / 月K可用“更早 /
+                  较新”翻看历史；缩小到边界会自动补载，“全部历史”加载至数据源最早记录，“最新”返回近期走势。
+                </p>
+                <p class="note">
+                  在顶部切换周期，成交量下方切换副图指标。分时黄色线为当日成交均价；5日分时按交易日分区，均价与副图指标每日重置，历史日期缺少昨收时涨跌幅显示为空。成交量柱高按所显示周期线性缩放；分时柱颜色按相邻分钟价格涨跌判断，首分钟参考昨收，缺少参考价或价格不变显示中性色。K线换手率为对应周期值，5日分时显示当日全天换手率（最后一天为数据源最新值）；来源东方财富，沪深日周月K及5日分时可使用搜狐备用；数据缺失时显示“—”。K线含
+                  MA5 / MA10 / MA20 / MA30 / MA60，成交量含 VMA5 /
+                  VMA10，周期按当前K线根数计算。鼠标或左右键定位可同步查看均线、MACD / KDJ /
+                  RSI。分钟K线时间为周期结束时间，最后一根可能尚未完成；成交量单位为手，时间为北京时间。K线悬停时会显示所选交易日收盘价的全宽虚线。可见且交易期间每10秒刷新。
+                </p>
+              </div>
             </div>
-            <p class="note" id="indicator-note"></p>
-            <p class="note">
-              日 / 周 / 月K可用“更早 /
-              较新”翻看历史；缩小到边界会自动补载，“全部历史”加载至数据源最早记录，“最新”返回近期走势。
-            </p>
-            <p class="note">
-              在顶部切换周期，成交量下方切换副图指标。分时黄色线为当日成交均价；5日分时按交易日分区，均价与副图指标每日重置，历史日期缺少昨收时涨跌幅显示为空。成交量柱高按所显示周期线性缩放；分时柱颜色按相邻分钟价格涨跌判断，首分钟参考昨收，缺少参考价或价格不变显示中性色。K线换手率为对应周期值，5日分时显示当日全天换手率（最后一天为数据源最新值）；来源东方财富，沪深日周月K及5日分时可使用搜狐备用；数据缺失时显示“—”。K线含
-              MA5 / MA10 / MA20 / MA30 / MA60，成交量含 VMA5 /
-              VMA10，周期按当前K线根数计算。鼠标或左右键定位可同步查看均线、MACD / KDJ /
-              RSI。分钟K线时间为周期结束时间，最后一根可能尚未完成；成交量单位为手，时间为北京时间。K线悬停时会显示所选交易日收盘价的全宽虚线。可见且交易期间每10秒刷新。
-            </p>
           </section>
         </main>
         <script nonce="${nonce}" src="${escapeHtml(js)}"></script>

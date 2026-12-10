@@ -2,6 +2,7 @@
 import type { PriceBar, IndicatorLine, IndicatorSeries } from '../../shared/types';
 import { renderEtfReference, type EtfReferenceData } from './etf-reference';
 import { attachChartComments } from './comments';
+import { visibleRange } from './visible-range';
 import { MAX_HISTORY_BARS, supportsHistory } from '../../features/charts/history';
 interface ChartData extends EtfReferenceData {
   symbol: string;
@@ -127,6 +128,11 @@ import * as marketIndicators from '../../shared/indicators';
   const saved = vscode.getState() || {};
   const periodButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-period]')];
   const indicatorButtons = [...document.querySelectorAll<HTMLButtonElement>('button[data-indicator]')];
+  // Optional so a missing new layout node never prevents the original chart from loading.
+  const sidebar = document.getElementById('chart-sidebar');
+  const chartLayout = document.getElementById('chart-layout');
+  const sidebarToggle = document.getElementById('sidebar-toggle');
+  const rangePanel = document.getElementById('visible-range');
   let mode = 'intraday',
     data: ChartData | null = null,
     range = Number.isInteger(saved.range) && saved.range >= 30 && saved.range <= MAX_HISTORY_BARS ? saved.range : 180,
@@ -144,6 +150,11 @@ import * as marketIndicators from '../../shared/indicators';
     metrics: Record<string, IndicatorSeries> = {},
     averages: IndicatorLine[] = [],
     volumeAverages: IndicatorLine[] = [],
+    cachedBars: PriceBar[] | null = null,
+    cachedDates: string[] | null = null,
+    cachedMode = '',
+    rangeSuppressed = true,
+    rangeSignature = '',
     legend: {
       label: SVGElement;
       series: Pick<IndicatorLine, 'name' | 'values'>;
@@ -175,6 +186,64 @@ import * as marketIndicators from '../../shared/indicators';
     timestamp
       ? `${timestamp.slice(0, 4)}-${timestamp.slice(4, 6)}-${timestamp.slice(6, 8)} ${timestamp.slice(8, 10)}:${timestamp.slice(10, 12)}:${timestamp.slice(12, 14)}`
       : '';
+  if (sidebar && chartLayout && sidebarToggle) {
+    sidebarToggle.addEventListener('click', () => {
+      const collapsed = !sidebar.hidden;
+      sidebar.hidden = collapsed;
+      if (collapsed) chartLayout.classList.add('sidebar-collapsed');
+      else chartLayout.classList.remove('sidebar-collapsed');
+      sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+      sidebarToggle.textContent = collapsed ? '显示数据' : '收起数据';
+    });
+  }
+  function clearVisibleRange() {
+    rangeSignature = '';
+    if (!rangePanel) return;
+    rangePanel.hidden = true;
+    rangePanel.replaceChildren();
+  }
+  function updateVisibleRange(bars: PriceBar[]) {
+    if (!rangePanel || !data || rangeSuppressed) return;
+    const summary = visibleRange(bars, mode, data.date || '');
+    if (!summary) {
+      clearVisibleRange();
+      return;
+    }
+    const sampled = isIntraday(mode);
+    const signature = JSON.stringify([mode, data.adjustment, summary]);
+    if (signature === rangeSignature && !rangePanel.hidden) return;
+    rangeSignature = signature;
+    const title = document.createElement('div');
+    title.className = 'detail-value';
+    title.textContent = `可见区间 · ${names[mode] || 'K线'}`;
+    const period = document.createElement('p');
+    period.className = 'etf-meta';
+    period.textContent = `${summary.start} 至 ${summary.end}${sampled ? ' · 分时采样' : ` · ${data.adjustment || '复权方式未知'}`}`;
+    const details = document.createElement('div');
+    const addRow = (label: string, value: string) => {
+      const row = document.createElement('div'),
+        name = document.createElement('span'),
+        text = document.createElement('span');
+      row.className = 'detail-row';
+      name.className = 'detail-label';
+      name.textContent = label;
+      text.className = 'detail-value';
+      text.textContent = value;
+      row.append(name, text);
+      details.append(row);
+    };
+    const point = (value: typeof summary.high) => (value ? `${price(value.value)}（${value.time}）` : '—');
+    addRow(sampled ? '采样最高' : '区间最高', point(summary.high));
+    addRow(sampled ? '采样最低' : '区间最低', point(summary.low));
+    addRow('区间涨跌幅', percent(summary.change));
+    const note = document.createElement('p');
+    note.className = 'etf-meta';
+    note.textContent = sampled
+      ? '涨跌幅按首个至末个采样价计算；高低点仅反映采样，非全天极值。'
+      : '涨跌幅按首根至末根收盘价计算；最后一根尚未收盘时价格可能变化。';
+    rangePanel.replaceChildren(title, period, details, note);
+    rangePanel.hidden = false;
+  }
   const guides = {
     macd: [
       'MACD (12,26,9) · 看趋势与动能',
@@ -239,6 +308,10 @@ import * as marketIndicators from '../../shared/indicators';
     $('zoom-tools').hidden = isIntraday(mode) || isWebMode(mode);
     $('history-tools').hidden = !supportsHistory(mode);
     if (changed) {
+      rangeSuppressed = true;
+      clearVisibleRange();
+      cachedBars = null;
+      cachedDates = null;
       windowEnd = null;
       pendingEnd = null;
       historyBusy = false;
@@ -403,7 +476,10 @@ import * as marketIndicators from '../../shared/indicators';
     return item;
   }
   function draw() {
-    if (!data || data.mode !== mode) return;
+    if (!data || data.mode !== mode || !data.bars.length) {
+      clearVisibleRange();
+      return;
+    }
     const all = data.bars,
       candles = !isIntraday(mode),
       fiveDay = mode === 'intraday5';
@@ -414,6 +490,7 @@ import * as marketIndicators from '../../shared/indicators';
       if (selectedIndex >= 0) start = Math.min(start, selectedIndex);
     }
     const bars = candles ? all.slice(start, Math.min(end, start + range)) : all;
+    updateVisibleRange(bars);
     $('range-info').textContent = supportsHistory(mode)
       ? `${bars[0].time} — ${bars.at(-1)!.time} · 显示 ${bars.length} / 已加载 ${all.length} 根`
       : '';
@@ -434,22 +511,27 @@ import * as marketIndicators from '../../shared/indicators';
         ...(first.histogram ? { histogram: days.flatMap((day) => day.histogram!) } : {})
       };
     };
-    metrics = Object.fromEntries(['macd', 'kdj', 'rsi'].map((name) => [name, compute(name)]));
+    if (cachedBars !== all || cachedMode !== mode || cachedDates !== data.dates) {
+      metrics = Object.fromEntries(['macd', 'kdj', 'rsi'].map((name) => [name, compute(name)]));
+      averages = candles
+        ? [5, 10, 20, 30, 60].map((n, i) => ({
+            name: 'MA' + n,
+            color: `var(--chart-series-${i})`,
+            values: movingAverage(all, n)
+          }))
+        : [{ name: '均价', color: 'var(--chart-series-0)', values: all.map((b) => b.averagePrice ?? null) }];
+      volumeAverages = candles
+        ? [5, 10].map((n, i) => ({
+            name: 'VMA' + n,
+            color: `var(--chart-series-${i})`,
+            values: movingAverage(all, n, 'volume')
+          }))
+        : [];
+      cachedBars = all;
+      cachedMode = mode;
+      cachedDates = data.dates;
+    }
     indicatorData = metrics[indicator] || null;
-    averages = candles
-      ? [5, 10, 20, 30, 60].map((n, i) => ({
-          name: 'MA' + n,
-          color: `var(--chart-series-${i})`,
-          values: movingAverage(all, n)
-        }))
-      : [{ name: '均价', color: 'var(--chart-series-0)', values: all.map((b) => b.averagePrice ?? null) }];
-    volumeAverages = candles
-      ? [5, 10].map((n, i) => ({
-          name: 'VMA' + n,
-          color: `var(--chart-series-${i})`,
-          values: movingAverage(all, n, 'volume')
-        }))
-      : [];
     legend = [];
     const withIndicator = Boolean(indicatorData);
     const svg = $('svg'),
@@ -1095,10 +1177,18 @@ import * as marketIndicators from '../../shared/indicators';
       return;
     }
     if (message.type === 'loading') {
+      if (!message.preserve) {
+        rangeSuppressed = true;
+        clearVisibleRange();
+      }
       $('status').className = '';
       $('status').textContent = message.preserve ? '正在刷新，图表保留上次成功数据…' : '正在获取行情数据…';
     }
     if (message.type === 'error') {
+      if (!message.preserve) {
+        rangeSuppressed = true;
+        clearVisibleRange();
+      }
       $('status').className = 'error';
       $('status').textContent =
         `${message.message}${message.preserve ? '；保留上次成功数据，等待下次刷新。' : '。可重试或在浏览器打开。'}`;
@@ -1107,6 +1197,36 @@ import * as marketIndicators from '../../shared/indicators';
     if (message.type === 'data' && message.data?.mode === mode && message.data.symbol === symbol) {
       const firstData = !data;
       data = { ...message.data, dates: message.data.dates || [] } as ChartData;
+      if (!Array.isArray(data.bars) || !data.bars.length) {
+        data = null;
+        hover = null;
+        indicatorData = null;
+        metrics = {};
+        averages = [];
+        volumeAverages = [];
+        cachedBars = null;
+        cachedDates = null;
+        rangeSuppressed = true;
+        clearVisibleRange();
+        $('range-info').textContent = '';
+        $('svg').replaceChildren();
+        $('indicator-svg').replaceChildren();
+        $('chart-tooltip').hidden = true;
+        $('quote').textContent = '';
+        $('turnover').textContent = '';
+        $('meta').textContent = '';
+        $('detail').textContent = '暂无行情数据。';
+        $('history-status').textContent = '';
+        $('average-detail').textContent = '';
+        $('indicator-detail').textContent = '';
+        $('indicator-note').textContent = '';
+        renderEtfReference($('etf-reference'), {}, Date.now());
+        $('status').className = '';
+        $('status').textContent = '暂无行情数据。';
+        updateZoom();
+        return;
+      }
+      rangeSuppressed = false;
       if (data.historyReset) {
         windowEnd = null;
         pendingEnd = null;
@@ -1152,12 +1272,31 @@ import * as marketIndicators from '../../shared/indicators';
   });
   // The host owns the selected symbol/mode; old Webview state only restores the range.
   // No remote navigation until the host confirms its latest selection.
-  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => draw()).observe($('plot'));
-  window.addEventListener('pagehide', cancelWebLoad);
+  let resizeFrame: number | null = null;
+  if (typeof ResizeObserver !== 'undefined')
+    new ResizeObserver(() => {
+      if (typeof requestAnimationFrame !== 'function') {
+        draw();
+      } else if (resizeFrame === null) {
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = null;
+          draw();
+        });
+      }
+    }).observe($('plot'));
+  window.addEventListener('pagehide', () => {
+    cancelWebLoad();
+    if (resizeFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeFrame);
+  });
   updateIndicatorControls();
   let comments = false;
   try {
-    comments = attachChartComments(token, symbol, () => isWebMode(mode), (enabled) => send('set-comments', { enabled }));
+    comments = attachChartComments(
+      token,
+      symbol,
+      () => isWebMode(mode),
+      (enabled) => send('set-comments', { enabled })
+    );
   } catch (error) {
     console.warn('股评弹幕初始化失败', error);
   }

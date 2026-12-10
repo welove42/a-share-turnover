@@ -31,7 +31,7 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
       children: [],
       dataset,
       style: { setProperty(key, data) { this[key] = String(data); } },
-      classList: { add() {} },
+      className: '',
       hidden: false,
       setAttribute(key, data) {
         attrs.set(key, String(data));
@@ -70,6 +70,29 @@ function page({ mode = 'intraday', chips = true, saved = {}, symbol = 'sh600105'
         if (value !== body) body.click();
       }
     };
+    value.classList = {
+      contains: (name) => value.className.split(/\s+/).includes(name),
+      add: (...names) => {
+        const classes = new Set(value.className.split(/\s+/).filter(Boolean));
+        for (const name of names) classes.add(name);
+        value.className = [...classes].join(' ');
+      },
+      remove: (...names) => {
+        value.className = value.className.split(/\s+/).filter((name) => name && !names.includes(name)).join(' ');
+      },
+      toggle: (name, force) => {
+        const next = force === undefined ? !value.classList.contains(name) : Boolean(force);
+        if (next) value.classList.add(name);
+        else value.classList.remove(name);
+        return next;
+      }
+    };
+    // Mirror the initial markup for controls whose state can also be changed by script.
+    if (id === 'sidebar-toggle') {
+      attrs.set('aria-expanded', 'true');
+      ownText = '收起数据';
+    }
+    if (id === 'visible-range') value.hidden = true;
     Object.defineProperty(value, 'textContent', {
       get: () => ownText + value.children.map((child) => child.textContent || '').join(''),
       set: (text) => {
@@ -305,15 +328,172 @@ const longHistory = Array.from({ length: 4400 }, (_, i) => ({
 }));
 const historyData = (bars) => ({ symbol: 'sh600105', mode: 'daily', adjustment: '前复权', bars });
 
-test('弹幕控件缺失或初始化失败，主图仍就绪并显示日K', () => {
+test('行情侧栏收起和展开只改变布局，图表定位、弹幕和周期保持可用', () => {
+  const p = page({ mode: 'daily' });
+  p.receive({ type: 'select-mode', mode: 'daily' });
+  p.receive({ type: 'data', data: historyData(sampleBars) });
+  p.receive({
+    type: 'comments',
+    symbol: 'sh600105',
+    enabled: true,
+    supported: true,
+    status: 'ready',
+    items: [{ id: '1', text: '这是一条股评', source: '股吧' }]
+  });
+  const toggle = p.nodes.get('sidebar-toggle');
+  const sidebar = p.nodes.get('chart-sidebar');
+  const layout = p.nodes.get('chart-layout');
+  const plot = p.nodes.get('plot');
+  const closeLine = () => descendants(p.nodes.get('svg')).find((n) => n.getAttribute('class') === 'selected-close-line');
+  const messages = p.messages.length;
+  const writes = p.writes.length;
+  const range = p.nodes.get('range-info').textContent;
+  const plotted = rendered(p).length;
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(toggle.textContent, '收起数据');
+  assert.equal(sidebar.hidden, false);
+  assert.equal(layout.classList.contains('sidebar-collapsed'), false);
+
+  toggle.click();
+  assert.equal(sidebar.hidden, true);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(toggle.textContent, '显示数据');
+  assert.equal(layout.classList.contains('sidebar-collapsed'), true);
+  assert.equal(p.buttons.daily.getAttribute('aria-pressed'), 'true');
+  assert.equal(p.nodes.get('range-info').textContent, range);
+  assert.equal(rendered(p).length, plotted);
+  assert.match(p.nodes.get('local-comments').textContent, /这是一条股评/);
+  plot.dispatch('pointermove', { clientX: 68, clientY: 100 });
+  assert.equal(closeLine().getAttribute('visibility'), 'visible');
+  const selected = p.nodes.get('detail').textContent;
+  plot.dispatch('keydown', { key: 'ArrowRight' });
+  assert.notEqual(p.nodes.get('detail').textContent, selected);
+  const keyboardSelected = p.nodes.get('detail').textContent;
+
+  toggle.click();
+  assert.equal(sidebar.hidden, false);
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(toggle.textContent, '收起数据');
+  assert.equal(layout.classList.contains('sidebar-collapsed'), false);
+  assert.equal(p.nodes.get('detail').textContent, keyboardSelected);
+  assert.equal(p.messages.length, messages);
+  assert.equal(p.writes.length, writes);
+});
+
+test('可见区间仅统计屏幕范围，缩放和历史浏览同步更新，切换周期清除旧数据', () => {
+  const p = page({ mode: 'daily', saved: { range: 60 } });
+  const bars = sampleBars.map((bar, i) => ({
+    ...bar,
+    high: i === 190 ? 50 : bar.high,
+    low: i === 225 ? 2 : bar.low
+  }));
+  p.receive({ type: 'select-mode', mode: 'daily' });
+  p.receive({ type: 'data', data: historyData(bars) });
+  const summary = p.nodes.get('visible-range');
+  assert.equal(summary.hidden, false);
+  assert.match(summary.textContent, new RegExp(`${bars[180].time} 至 ${bars[239].time}`));
+  assert.match(summary.textContent, new RegExp(`区间最高50\\.00（${bars[190].time}）`));
+  assert.match(summary.textContent, new RegExp(`区间最低2\\.00（${bars[225].time}）`));
+  assert.match(summary.textContent, /首根至末根收盘价/);
+
+  p.nodes.get('zoom-in').click();
+  assert.match(summary.textContent, new RegExp(`${bars[210].time} 至 ${bars[239].time}`));
+  assert.match(summary.textContent, new RegExp(`区间最高13\\.39（${bars[239].time}）`));
+  assert.match(summary.textContent, new RegExp(`区间最低2\\.00（${bars[225].time}）`));
+  p.nodes.get('history-older').click();
+  assert.match(summary.textContent, new RegExp(`${bars[186].time} 至 ${bars[215].time}`));
+  assert.match(summary.textContent, new RegExp(`区间最高50\\.00（${bars[190].time}）`));
+  assert.match(summary.textContent, new RegExp(`区间最低10\\.86（${bars[186].time}）`));
+
+  p.receive({ type: 'select-mode', mode: 'monthly' });
+  assert.equal(summary.hidden, true);
+  assert.equal(summary.textContent, '');
+  p.receive({ type: 'data', data: historyData(bars) });
+  assert.equal(summary.hidden, true, '过期周期的数据不能覆盖当前周期');
+  p.receive({ type: 'data', data: { ...historyData(bars), mode: 'monthly' } });
+  assert.equal(summary.hidden, false);
+  assert.match(summary.textContent, /可见区间 · 月K/);
+  const lastSummary = summary.textContent;
+  p.receive({ type: 'loading', mode: 'monthly', preserve: true });
+  p.receive({ type: 'error', mode: 'monthly', preserve: true, message: '暂时无法刷新' });
+  assert.equal(summary.hidden, false);
+  assert.equal(summary.textContent, lastSummary);
+  p.receive({ type: 'loading', mode: 'monthly' });
+  assert.equal(summary.hidden, true);
+  assert.equal(summary.textContent, '');
+});
+
+test('分时与五日分时区间高低采用可见采样价并明确标注口径', () => {
+  const p = page();
+  const summary = p.nodes.get('visible-range');
+  const intradayBars = [11, 9, 12].map((close, i) => ({
+    time: `093${i}`,
+    open: close,
+    close,
+    high: 99,
+    low: 1,
+    volume: 100
+  }));
+  p.receive({
+    type: 'data',
+    data: {
+      symbol: p.document.body.dataset.symbol,
+      mode: 'intraday',
+      date: '2026-10-28',
+      previousClose: 10,
+      dailyHigh: 100,
+      dailyLow: 1,
+      dailyQuoteTimestamp: '20261028150000',
+      bars: intradayBars
+    }
+  });
+  assert.equal(summary.hidden, false);
+  assert.match(summary.textContent, /分时采样/);
+  assert.match(summary.textContent, /采样最高12\.00（2026-10-28 09:32）/);
+  assert.match(summary.textContent, /采样最低9\.00（2026-10-28 09:31）/);
+  assert.match(summary.textContent, /区间涨跌幅\+9\.09%/);
+  assert.match(summary.textContent, /非全天极值/);
+
+  p.receive({ type: 'select-mode', mode: 'intraday5' });
+  assert.equal(summary.hidden, true);
+  const dates = ['2026-10-29', '2026-10-30'];
+  const bars = dates.flatMap((date, dayIndex) =>
+    [0, 1].map((i) => {
+      const close = [[10, 20], [8, 15]][dayIndex][i];
+      return {
+        time: `${date} 09:3${i}`,
+        date,
+        dayIndex,
+        open: close,
+        close,
+        high: 99,
+        low: 1,
+        volume: 100
+      };
+    })
+  );
+  p.receive({
+    type: 'data',
+    data: { symbol: p.document.body.dataset.symbol, mode: 'intraday5', dates, date: dates[1], previousClose: 10, bars }
+  });
+  assert.match(summary.textContent, /可见区间 · 5日分时/);
+  assert.match(summary.textContent, /采样最高20\.00（2026-10-29 09:31）/);
+  assert.match(summary.textContent, /采样最低8\.00（2026-10-30 09:30）/);
+  assert.match(summary.textContent, /区间涨跌幅\+50\.00%/);
+  assert.match(summary.textContent, /非全天极值/);
+});
+
+test('弹幕或侧栏控件缺失、弹幕初始化失败时，主图仍就绪并显示日K', () => {
   for (const broken of [
     { missing: ['local-comments', 'web-comments', 'comment-controls', 'comment-toggle'] },
     { missing: ['comment-status'] },
+    { missing: ['chart-layout', 'chart-sidebar', 'sidebar-toggle', 'visible-range'], expectedComments: true },
+    { missing: ['visible-range'], expectedComments: true },
     { failBinding: 'comment-toggle' }
   ]) {
     const p = page(broken);
     assert.equal(p.messages[0].action, 'ready');
-    assert.equal(p.messages[0].comments, false);
+    assert.equal(p.messages[0].comments, broken.expectedComments ?? false);
     p.receive({ type: 'comments', symbol: 'sh600105', enabled: true, supported: true, status: 'ready', items: [] });
     p.receive({ type: 'select-mode', mode: 'daily' });
     assert.equal(p.messages.at(-1).action, 'mode-ready');
@@ -447,6 +627,11 @@ test('ETF 顶部独立展示折溢价和 IOPV，历史悬停不改变最新参�
   assert.match(box.textContent, /行情时间 2026-11-09 10:30:29/);
   assert.match(box.textContent, /无独立更新时间/);
   const before = box.textContent;
+  const messages = p.messages.length;
+  p.nodes.get('sidebar-toggle').click();
+  p.nodes.get('sidebar-toggle').click();
+  assert.equal(box.textContent, before);
+  assert.equal(p.messages.length, messages);
   p.nodes.get('plot').dispatch('pointermove', { clientX: 77, clientY: 100 });
   assert.equal(box.textContent, before);
   assert.doesNotMatch(p.nodes.get('chart-tooltip').textContent, /IOPV|溢价/);
