@@ -440,13 +440,43 @@
           ],
           "default": "whenVisible",
           "scope": "application",
-          "description": "控制自选股异常波动弹窗。A股、港股、美股涨跌超过7%时提醒；A股个股还可提醒涨停、跌停及炸板。每只股票每类事件当天最多提醒一次，重启不重复。一直提醒模式在老板键开启时仍监测；暂停自选行情时停止监测。"
+          "description": "控制自选股异常波动弹窗。日涨跌超过 7% 和 A 股涨跌停、炸板每只股票每类每天最多一次。极速异动按方向分别冷却。一直提醒模式在老板键开启时仍监测，暂停自选行情时停止监测。"
         },
         "aShareTurnover.stockAlerts.limitEvents": {
           "type": "boolean",
           "default": true,
           "scope": "application",
           "description": "提醒A股个股涨停、跌停、涨停炸板和跌停炸板，受异常波动提醒模式控制。使用行情源当日限价；开板需要先观测到涨跌停再离开。每只股票每类每天最多一次，不对ETF、指数、港美股或无有效限价的股票触发；关闭后仍保留7%涨跌提醒。"
+        },
+        "aShareTurnover.stockAlerts.rapid.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "监测 A 股、港股和美股自选个股常规交易时段的急速攀升和急速下跌。沿用异常波动提醒模式和已有行情采样。"
+        },
+        "aShareTurnover.stockAlerts.rapid.windowSeconds": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300,
+          "default": 60,
+          "scope": "application",
+          "description": "极速异动的滚动监测窗口（秒）。按报价时间计算，达到触发条件即提醒，无需等满窗口。"
+        },
+        "aShareTurnover.stockAlerts.rapid.points": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 100,
+          "default": 5,
+          "scope": "application",
+          "description": "最新涨跌幅与窗口内先前最低或最高涨跌幅相差严格超过多少个百分点时提醒。"
+        },
+        "aShareTurnover.stockAlerts.rapid.cooldownMinutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 5,
+          "scope": "application",
+          "description": "同一只股票同方向的极速异动提醒冷却时间（分钟）。反向异动可立即提醒，冷却结束不补发旧异动。"
         },
         "aShareTurnover.enabled": {
           "type": "boolean",

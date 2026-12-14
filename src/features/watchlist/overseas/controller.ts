@@ -121,6 +121,8 @@ function parseOverseasQuotes(text, market, symbols) {
         name: q[1].slice(0, 100),
         price,
         priceText: q[3],
+        // 港美行情的证券类型位置不同，同一份报价即可识别 GP、GP-FUND 和 GP-ETF。
+        securityType: q[market === 'hk' ? 63 : 56] || '',
         previousClose,
         percent,
         delta,

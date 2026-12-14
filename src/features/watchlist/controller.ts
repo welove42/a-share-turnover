@@ -75,6 +75,8 @@ class WatchlistController {
   declare dragIdentity: {};
   declare cached: Set<string>;
   declare paused: boolean;
+  private readonly pauseEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChangePause = this.pauseEmitter.event;
   declare emitter: vscode.EventEmitter<any>;
   declare onDidChangeTreeData: vscode.Event<any>;
   declare settingsEmitter: vscode.EventEmitter<void>;
@@ -1179,6 +1181,7 @@ class WatchlistController {
   }
   async togglePause() {
     this.paused = !this.paused;
+    this.pauseEmitter.fire();
     if (this.paused) {
       this.abort?.abort();
       for (const abort of Object.values(this.overseas.abort)) abort?.abort();
@@ -1224,6 +1227,7 @@ class WatchlistController {
     this.status.dispose();
     this.emitter.dispose();
     this.settingsEmitter.dispose();
+    this.pauseEmitter.dispose();
   }
 }
 export { WatchlistController };

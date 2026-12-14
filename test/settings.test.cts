@@ -534,6 +534,42 @@ test('大盘成交额提醒在设置页调整开关和阈值，拒绝无效值�
   }
 });
 
+test('极速异动设置可独立开关、校验参数和恢复确认的默认规则', async () => {
+  const { h, c, panel, send } = setup();
+  const field = (key) =>
+    c
+      .model()
+      .find((g) => g.id === 'risk')
+      .fields.find((f) => f.key === key);
+  try {
+    const enabled = 'stockAlerts.rapid.enabled';
+    assert.equal(field(enabled).value, true);
+    for (const [name, initial, next, invalid] of [
+      ['windowSeconds', 60, 90, [0, 301, 20.5]],
+      ['points', 5, 2.5, [0, 101, '2', NaN]],
+      ['cooldownMinutes', 5, 2, [0, 61, 2.5]]
+    ]) {
+      const key = 'stockAlerts.rapid.' + name;
+      assert.equal(field(key).value, initial);
+      assert.deepEqual(field(key).visibleWhen, { key: enabled, value: true });
+      await send({ type: 'save', key, value: next });
+      assert.equal(h.values.get('aShareTurnover.' + key), next);
+      for (const value of invalid) {
+        await send({ type: 'save', key, value });
+        assert.equal(panel.webview.messages.at(-1).ok, false);
+      }
+      await send({ type: 'reset', key });
+      assert.equal(field(key).value, initial);
+    }
+    await send({ type: 'save', key: enabled, value: false });
+    assert.equal(field(enabled).value, false);
+    assert.equal(field('stockAlerts.limitEvents').value, true);
+    assert.equal(field('stockAlerts.mode').value, 'whenVisible');
+  } finally {
+    c.dispose();
+  }
+});
+
 test('A股涨跌停事件在设置页默认开启，可独立关闭并恢复，不改变提醒模式', async () => {
   const { h, c, panel, send } = setup();
   try {

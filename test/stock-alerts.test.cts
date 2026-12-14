@@ -95,6 +95,7 @@ test('美股夜盘不改变原有7%提醒：夜盘不提醒，常规盘仍可提
 test('涨跌停与7%同次合并，四类事件分别每日去重，重启不回放炸板', async () => {
   const s = setup();
   try {
+    await s.h.api.workspace.getConfiguration('aShareTurnover').update('stockAlerts.rapid.enabled', false);
     pushLimit(s, 11);
     assert.equal(s.notices.length, 1);
     assert.match(s.notices[0], /涨停.*11.00 元/);
@@ -126,9 +127,10 @@ test('涨跌停与7%同次合并，四类事件分别每日去重，重启不回
   }
 });
 
-test('独立开关和三种模式生效，隐藏或暂停后不跨中断报炸板；港美仅原7%提醒', async () => {
+test('关闭极速提醒时涨跌停开关和三种模式仍生效，隐藏或暂停后不跨中断报炸板', async () => {
   const s = setup();
   try {
+    await s.h.api.workspace.getConfiguration('aShareTurnover').update('stockAlerts.rapid.enabled', false);
     await s.h.api.workspace.getConfiguration('aShareTurnover').update('stockAlerts.limitEvents', false);
     pushLimit(s, 11);
     assert.match(s.notices[0], /上涨/);
@@ -153,6 +155,290 @@ test('独立开关和三种模式生效，隐藏或暂停后不跨中断报炸�
     await s.h.api.workspace.getConfiguration('aShareTurnover').update('stockAlerts.mode', 'never');
     pushLimit(s, 9, 60);
     assert.equal(s.notices.length, 3);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('极速异动滚动比较，等于5不触发，未满一分钟可攀升并立即反向下跌', () => {
+  const s = setup();
+  try {
+    pushLimit(s, 9.9);
+    pushLimit(s, 9.7, 10);
+    pushLimit(s, 10.2, 20);
+    assert.deepEqual(s.notices, []);
+    pushLimit(s, 10.25, 30);
+    assert.match(s.notices[0], /急速攀升.*20 秒内上升 5\.50 个百分点.*-3\.00% → \+2\.50%.*10\.25 元/);
+    pushLimit(s, 10.25, 30);
+    pushLimit(s, 10.3, 40);
+    pushLimit(s, 9.7, 50);
+    assert.equal(s.notices.length, 2);
+    assert.match(s.notices[1], /急速下跌.*10 秒内下降 6\.00 个百分点.*\+3\.00% → -3\.00%/);
+    pushLimit(s, 10.3, 60);
+    assert.equal(s.notices.length, 2);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('按报价时间含60秒端点，超过一秒即移除旧低点，忽略重复与倒序时间', () => {
+  const s = setup();
+  try {
+    pushLimit(s, 9.7);
+    pushLimit(s, 9.9, 10);
+    pushLimit(s, 10, 30);
+    pushLimit(s, 10.6, 30);
+    s.c.check([limitQuote(10.65, 29)], 'a');
+    pushLimit(s, 10.3, 61);
+    assert.equal(s.notices.length, 0);
+    pushLimit(s, 10.41, 70);
+    assert.equal(s.notices.length, 1);
+    assert.match(s.notices[0], /60 秒内上升 5\.10/);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('冷却按股票及方向隔离，冷却中越线不补发，再次回落后可发新一轮', async () => {
+  const s = setup();
+  try {
+    s.stocks.config.symbols.push('sh600519');
+    pushLimit(s, 10);
+    pushLimit(s, 10.6, 10);
+    pushLimit(s, 10, 20, { symbol: 'sh600519' });
+    pushLimit(s, 10.6, 30, { symbol: 'sh600519' });
+    assert.equal(s.notices.length, 2);
+    assert.match(s.notices[1], /sh600519.*急速攀升/);
+    pushLimit(s, 10, 280);
+    pushLimit(s, 10.6, 300);
+    pushLimit(s, 10.65, 310);
+    assert.equal(s.notices.length, 2);
+    pushLimit(s, 10.25, 320);
+    pushLimit(s, 10.6, 330);
+    assert.equal(s.notices.length, 3);
+    assert.match(s.notices[2], /急速攀升/);
+    await s.c.write;
+    s.c.dispose();
+    let time = Date.parse('2026-11-04T10:35:40+08:00');
+    const restored = new s.StockAlerts(s.h.context, s.stocks, { now: () => new Date(time) });
+    try {
+      restored.check([limitQuote(10, 340)], 'a');
+      time += 10000;
+      restored.check([limitQuote(10.6, 350)], 'a');
+      assert.equal(s.notices.length, 3);
+    } finally {
+      restored.dispose();
+    }
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('极速提醒与日涨幅、涨停、炸板同一笔合并，原有事件仍按日去重', () => {
+  const s = setup();
+  try {
+    pushLimit(s, 10);
+    pushLimit(s, 11, 10);
+    assert.equal(s.notices.length, 1);
+    assert.match(s.notices[0], /急速攀升、涨停/);
+    pushLimit(s, 10, 20);
+    assert.equal(s.notices.length, 2);
+    assert.match(s.notices[1], /急速下跌、涨停炸板/);
+    pushLimit(s, 11, 30);
+    assert.equal(s.notices.length, 2);
+    s.stocks.config.symbols.push('sh600519');
+    pushLimit(s, 10, 40, { symbol: 'sh600519' });
+    pushLimit(s, 10.8, 50, { symbol: 'sh600519' });
+    assert.match(s.notices[2], /急速攀升、涨幅超过7%/);
+    assert.equal(s.notices.length, 3);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('极速设置立即生效，监测窗口、阈值、冷却均可调整，关掉后旧规则保留', async () => {
+  const s = setup();
+  const settings = s.h.api.workspace.getConfiguration('aShareTurnover');
+  try {
+    await settings.update('stockAlerts.rapid.windowSeconds', 20);
+    await settings.update('stockAlerts.rapid.points', 2.5);
+    await settings.update('stockAlerts.rapid.cooldownMinutes', 1);
+    pushLimit(s, 10);
+    pushLimit(s, 10.3, 21);
+    pushLimit(s, 10.55, 31);
+    assert.equal(s.notices.length, 0);
+    pushLimit(s, 10.56, 41);
+    assert.match(s.notices[0], /20 秒内上升 2\.60/);
+    pushLimit(s, 10.2, 91);
+    pushLimit(s, 10.5, 101);
+    assert.equal(s.notices.length, 2);
+    await settings.update('stockAlerts.rapid.enabled', false);
+    pushLimit(s, 9.9, 111);
+    pushLimit(s, 10.9, 121);
+    assert.equal(s.notices.length, 3);
+    assert.match(s.notices[2], /上涨/);
+    assert.doesNotMatch(s.notices[2], /急速/);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('同一报价反复检查不延长窗口，A 股指数、ETF 和非股票不触发极速异动', async () => {
+  const s = setup();
+  try {
+    s.stocks.config.symbols = ['sh000001', 'sh510300', 'sz159915', 'sh600519', s.q.symbol];
+    for (const second of [0, 10]) {
+      for (const symbol of s.stocks.config.symbols) {
+        const securityType = symbol === 'sh600519' ? 'FUND' : '';
+        s.stocks.quotes.set(symbol, limitQuote(second ? 10.6 : 10, second, { symbol, securityType }));
+      }
+      s.setNow(Date.parse('2026-11-04T10:30:00+08:00') + second * 1000);
+      await s.c.tick();
+      await s.c.tick();
+    }
+    assert.equal(s.notices.length, 1);
+    assert.match(s.notices[0], /急速攀升/);
+    assert.ok(s.notices[0].includes(s.q.symbol));
+    assert.doesNotMatch(s.notices[0], /sh000001|sh510300|sz159915|sh600519/);
+    assert.equal(s.calls(), 0);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('常规时段以外、缓存、未来、超时及昨收变化均不拼接急速提醒', () => {
+  const s = setup();
+  const push = (time, price, extra = {}) => {
+    s.setNow('2026-11-04T' + time + '+08:00');
+    s.c.check([limitQuote(price, 0, { timestamp: '20261104' + time.replaceAll(':', ''), ...extra })], 'a');
+  };
+  try {
+    push('09:24:50', 10);
+    push('09:25:10', 10.6);
+    push('09:29:55', 10);
+    push('09:30:05', 10.6);
+    push('09:30:15', 10, { cached: true });
+    push('09:30:25', 10);
+    push('09:30:35', 10.6, { timestamp: '20261104093040' });
+    push('09:30:45', 10.6);
+    push('09:30:55', 10, { previousClose: 10.2 });
+    push('09:31:05', 10.6, { timestamp: '20261104093030' });
+    push('09:31:15', 10.6, { previousClose: 10.2 });
+    push('11:29:50', 10);
+    push('13:00:01', 10.6);
+    push('14:56:55', 10);
+    push('14:57:05', 10.6);
+    push('15:00:00', 10);
+    assert.equal(s.notices.length, 0);
+  } finally {
+    s.c.dispose();
+  }
+});
+
+test('静默、暂停、移出自选及行情失败后重新采样，恢复时不会跨中断报警', async () => {
+  for (const mode of ['hidden', 'paused', 'removed', 'failed']) {
+    const s = setup();
+    try {
+      const settings = s.h.api.workspace.getConfiguration('aShareTurnover');
+      pushLimit(s, 10);
+      if (mode === 'hidden') {
+        s.c.setHidden(true);
+        s.c.setHidden(false);
+      } else if (mode === 'paused') {
+        s.stocks.paused = true;
+        await s.c.tick();
+        s.stocks.paused = false;
+      } else if (mode === 'removed') {
+        await settings.update('stocks.symbols', []);
+        await settings.update('stocks.symbols', [s.q.symbol]);
+      } else {
+        s.stocks.stale = () => true;
+        await s.c.tick();
+        s.stocks.stale = () => false;
+      }
+      pushLimit(s, 10.6, 10);
+      assert.equal(s.notices.length, 0, mode);
+      pushLimit(s, 10, 20);
+      assert.match(s.notices[0], /急速下跌/, mode);
+    } finally {
+      s.c.dispose();
+    }
+  }
+});
+
+test('港美股用当地常规时间和报价内的证券类型，排除基金和扩展时段，仅弹窗不高亮', async () => {
+  for (const [market, symbol, code, fund, fundCode, type, field, zone, currency] of [
+    ['hk', 'hk00700', '00700', 'hk02800', '02800', 'GP-FUND', 63, '+08:00', '港元'],
+    ['us', 'usAAPL', 'AAPL.OQ', 'usQQQ', 'QQQ.OQ', 'GP-ETF', 56, '-05:00', '美元']
+  ]) {
+    const s = setup();
+    try {
+      const { parseOverseasQuotes } = s.h.load('../dist/features/watchlist/overseas/controller.js');
+      s.stocks.config.symbols = [];
+      s.stocks.overseas.symbols[market] = [symbol, fund];
+      const marked = [];
+      s.stocks.activity = { record: (q) => marked.push(q.symbol) };
+      const push = async (time, percent) => {
+        s.setNow('2026-11-04T' + time + zone);
+        const text = [
+          [symbol, code, 'GP'],
+          [fund, fundCode, type]
+        ]
+          .map(([id, c, t]) => {
+            const row = Array(78).fill('');
+            row[1] = '测试';
+            row[2] = c;
+            row[3] = (100 + percent).toFixed(3);
+            row[4] = '100';
+            row[6] = '1000';
+            row[30] = '2026-11-04 ' + time;
+            row[31] = row[32] = String(percent);
+            row[field] = t;
+            return `v_${id}="${row.join('~')}";`;
+          })
+          .join('\n');
+        s.stocks.overseas.quotes = parseOverseasQuotes(text, market, [symbol, fund]).quotes;
+        await s.c.tick();
+      };
+      await push('09:29:50', -3);
+      await push('09:30:01', 3);
+      assert.equal(s.notices.length, 0);
+      await push('09:30:21', -3);
+      assert.equal(s.notices.length, 1);
+      assert.match(s.notices[0], /急速下跌.*20 秒内下降 6\.00/);
+      assert.ok(s.notices[0].includes(symbol) && s.notices[0].includes('97.000 ' + currency));
+      assert.ok(!s.notices[0].includes(fund));
+      assert.deepEqual(marked, []);
+      await push('15:59:50', -3);
+      await push('16:00:10', 3);
+      assert.equal(s.notices.length, 1);
+    } finally {
+      s.c.dispose();
+    }
+  }
+});
+
+test('老板键下一直提醒复用十秒请求，设置变化不提早查询，失败后不补发', async () => {
+  const s = setup('always');
+  s.stocks.overseas.symbols.hk = [];
+  let calls = 0;
+  s.stocks.provider.load = async () => {
+    calls++;
+    if (calls === 2) throw new Error('断网');
+    const quote = limitQuote(calls === 3 ? 10.6 : 10, (calls - 1) * 10);
+    return { quotes: new Map([[quote.symbol, quote]]), errors: new Map() };
+  };
+  try {
+    s.c.setHidden(true);
+    for (let second = 0; second <= 30; second++) {
+      s.setNow(Date.parse('2026-11-04T10:30:00+08:00') + second * 1000);
+      if (second === 1)
+        await s.h.api.workspace.getConfiguration('aShareTurnover').update('stockAlerts.rapid.points', 4);
+      await s.c.tick();
+    }
+    assert.equal(calls, 4);
+    assert.equal(s.notices.length, 1);
+    assert.match(s.notices[0], /急速下跌/);
   } finally {
     s.c.dispose();
   }

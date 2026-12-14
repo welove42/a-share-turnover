@@ -80,6 +80,10 @@ const GROUPS = [
     keys: [
       'stockAlerts.mode',
       'stockAlerts.limitEvents',
+      'stockAlerts.rapid.enabled',
+      'stockAlerts.rapid.windowSeconds',
+      'stockAlerts.rapid.points',
+      'stockAlerts.rapid.cooldownMinutes',
       'turnoverAlerts.enabled',
       'turnoverAlerts.percent',
       'turnoverAlerts.colorize',
@@ -112,6 +116,10 @@ const LABELS = {
   'ai.profileEnabled': '启用全局用户画像',
   'stockAlerts.mode': '自选股异常波动提醒',
   'stockAlerts.limitEvents': 'A 股涨跌停与炸板提醒',
+  'stockAlerts.rapid.enabled': '极速异动提醒',
+  'stockAlerts.rapid.windowSeconds': '极速异动监测窗口（秒）',
+  'stockAlerts.rapid.points': '极速异动阈值（百分点）',
+  'stockAlerts.rapid.cooldownMinutes': '同方向提醒冷却（分钟）',
   'turnoverAlerts.enabled': '大盘放量 / 缩量弹窗提醒',
   'turnoverAlerts.percent': '放量 / 缩量提醒阈值（%）',
   'turnoverAlerts.colorize': '超过阈值时成交额变色',
@@ -181,7 +189,12 @@ const HELP = {
   'turnoverAlerts.colorize':
     '状态栏成交额一栏超过阈值后，放量使用自选上涨色，缩量使用自选下跌色；回到阈值内恢复常规颜色设置。此项可独立于弹窗开关使用。',
   'stockAlerts.mode':
-    'A股、港股和美股涨跌超过7%时提醒；下方可启用A股涨跌停事件。每只股票每类每天最多一次。“一直提醒”在老板键开启时仍弹窗；暂停自选行情时不监测。',
+    '日涨跌超过 7% 和 A 股涨跌停、炸板每只每类每天最多一次。极速异动单独冷却。“一直提醒”在老板键开启时仍弹窗，暂停自选行情时不监测。',
+  'stockAlerts.rapid.enabled':
+    '监测 A 股、港股和美股自选个股的急速攀升和急速下跌。只用常规交易时段的有效报价，约每 10 秒采样一次。与其他异动同时触发时合并提醒。',
+  'stockAlerts.rapid.windowSeconds': '可设 10–300 秒。默认回看最近 60 秒，期间一旦超过阈值就提醒，无需等满一分钟。',
+  'stockAlerts.rapid.points': '与窗口内先前最低或最高涨跌幅比较。默认严格超过 5 个百分点才提醒，例如从 -3% 到 +2.5% 为上升 5.5 个百分点。',
+  'stockAlerts.rapid.cooldownMinutes': '同一只股票同方向默认冷却 5 分钟。反向异动可立即提醒，冷却结束不补发。',
   'stockAlerts.limitEvents':
     '仅A股个股：涨停、跌停、涨停炸板、跌停炸板。按当日实际限价判断；开板须先观测到涨跌停，再离开限价。每类每天最多一次，重启不重复；关闭不影响7%提醒。',
   enabled: '底部显示沪深 A 股成交额。市场温度和风险提示需要此项。',
@@ -361,7 +374,7 @@ interface SettingField {
   max?: number;
   value?: unknown;
   workspace?: boolean;
-  visibleWhen?: { key: string; value: string | string[] };
+  visibleWhen?: { key: string; value: boolean | string | string[] };
   stockGroups?: unknown;
   addLabel?: string;
   canEdit?: boolean;
@@ -554,7 +567,9 @@ class SettingsController {
                   ? { key: `stocks.${symbolMarket}StatusBarMode`, value: 'fixed' }
                   : intervalMarket
                     ? { key: `stocks.${intervalMarket}StatusBarMode`, value: ['all', 'group'] }
-                    : undefined,
+                    : key.startsWith('stockAlerts.rapid.') && key !== 'stockAlerts.rapid.enabled'
+                      ? { key: 'stockAlerts.rapid.enabled', value: true }
+                      : undefined,
             ...(LISTS.has(key)
               ? {
                   addLabel: ADD_LABELS[key],

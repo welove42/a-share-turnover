@@ -58,6 +58,29 @@ test('涨幅阈值/涨停同次合并为一只未读，开板更新原因，重�
     s.c.dispose();
   }
 });
+test('急速异动复用A股未读标记，已清除后反向事件重新高亮，合并触发不重复计数', () => {
+  const s = setup();
+  try {
+    const symbol = s.c.config.symbols[0],
+      element = s.c.element(symbol);
+    s.alerts.check([quote(symbol, 9.7)], 'a');
+    s.advance(20000);
+    s.alerts.check([quote(symbol, 10.3, 20)], 'a');
+    assert.equal(s.c.tree.badge.value, 1);
+    assert.match(s.c.getTreeItem(element).description, /●.*急速攀升/);
+    s.c.activity.clear(symbol);
+    assert.equal(s.c.tree.badge, undefined);
+    s.advance(10000);
+    s.alerts.check([quote(symbol, 9, 30)], 'a');
+    assert.match(s.c.getTreeItem(element).description, /急速下跌、跌停/);
+    assert.equal(s.c.tree.badge.value, 1);
+    assert.equal(s.notices.length, 2);
+  } finally {
+    s.alerts.dispose();
+    s.c.dispose();
+  }
+});
+
 test('打开侧栏定位最新异动并选中，其他未读保留；已读仍显示高亮与原因', async () => {
   const s = setup();
   try {

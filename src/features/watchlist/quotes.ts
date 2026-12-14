@@ -10,6 +10,12 @@ const INDEX_SYMBOL = 'sh000001';
 function isMainlandIndex(symbol: string): boolean {
   return /^(?:sh000|sz399|bj899)\d{3}$/.test(symbol);
 }
+export function isMainlandStock({ symbol, securityType }: Pick<StockQuote, 'symbol' | 'securityType'>): boolean {
+  return (
+    /^(?:sh6\d{5}|sz(?:0\d{5}|30\d{4})|bj(?:[48]\d{5}|92\d{4}))$/.test(symbol) &&
+    (!securityType || /^GP(?:-A(?:-[A-Z]+)?)?$/.test(securityType))
+  );
+}
 function normalizeSymbol(value: unknown): string {
   if (typeof value !== 'string') throw new Error('股票代码必须是字符串');
   const input = value.trim().toLowerCase();

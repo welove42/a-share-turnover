@@ -1,4 +1,5 @@
 import type { StockQuote } from '../../shared/types';
+import { isMainlandStock } from './quotes';
 
 export type LimitEvent = 'limitUp' | 'limitDown' | 'limitUpOpened' | 'limitDownOpened';
 export const LIMIT_EVENT_LABELS: Record<LimitEvent, string> = {
@@ -27,9 +28,7 @@ function cents(value: unknown): number | null {
 
 function observation(q: StockQuote, now: number): Observation | null {
   // 股票白名单：排除指数、ETF、B股、债券、港美股；新股特殊简称不根据伪默认限价猜测。
-  if (!/^(?:sh6\d{5}|sz(?:0\d{5}|30\d{4})|bj(?:[48]\d{5}|92\d{4}))$/.test(q.symbol) || /^[NC]/i.test(q.name))
-    return null;
-  if (q.securityType && !/^GP(?:-A(?:-[A-Z]+)?)?$/.test(q.securityType)) return null;
+  if (!isMainlandStock(q) || /^[NC]/i.test(q.name)) return null;
   const upper = cents(q.limitUp),
     lower = cents(q.limitDown),
     previous = cents(q.previousClose),
