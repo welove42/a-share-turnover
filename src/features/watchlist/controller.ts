@@ -10,6 +10,7 @@ import {
 } from '../turnover/market';
 import {
   INDEX_SYMBOL,
+  isMainlandIndex,
   normalizeSymbol,
   normalizeSymbols,
   isQuote,
@@ -19,7 +20,7 @@ import {
   StockProvider
 } from './quotes';
 import { quoteClock } from '../turnover/view';
-import { latestClosedTradingDate } from '../turnover/closed-snapshot';
+import { latestClosedTradingDate, previousTradingDate } from '../turnover/closed-snapshot';
 import { StockSearch } from './search';
 import { StockSettings } from './settings';
 import { StockGroups, normalizeGroups, UNGROUPED } from './groups';
@@ -46,6 +47,10 @@ const DEBUG_ITEMS = [
   { kind: 'debugPlaceholder', id: 'start', label: '运行和调试', icon: 'debug-start' },
   { kind: 'debugPlaceholder', id: 'configure', label: '创建调试配置', icon: 'gear' }
 ];
+
+function validQuoteClock(timestamp: string): boolean {
+  return /^\d{8}([01]\d|2[0-3])[0-5]\d[0-5]\d$/.test(timestamp);
+}
 
 class WatchlistController {
   declare context: any;
@@ -311,7 +316,7 @@ class WatchlistController {
   private autoRefreshAllowed(clock: ReturnType<typeof stockSession>) {
     return (
       statusBarRefreshAllowed(clock, this.lastAttempt) ||
-      (clock.phase === 'auction' && this.config.symbols.some((symbol) => symbol !== INDEX_SYMBOL))
+      (clock.phase === 'auction' && this.config.symbols.some((symbol) => !isMainlandIndex(symbol)))
     );
   }
   tick() {
@@ -336,7 +341,9 @@ class WatchlistController {
   stale(symbol) {
     const q = this.quotes.get(symbol),
       clock = this.clock();
-    if (!q || this.cached.has(symbol) || this.errors.has(symbol) || q.date !== clock.date) return true;
+    if (!q || this.cached.has(symbol) || this.errors.has(symbol) || q.date !== clock.date || !validQuoteClock(q.timestamp))
+      return true;
+    if (this.pendingQuote(symbol, clock)) return true;
     return (
       clock.polling && stockTradingMinute(clock.minute) - stockTradingMinute(timeToMinute(q.timestamp.slice(8, 12))) > 2
     );
@@ -356,11 +363,7 @@ class WatchlistController {
       !Number.isFinite(q.percent)
     )
       return false;
-    try {
-      if (timeToMinute(q.timestamp.slice(8, 12)) < 900 || Number(q.timestamp.slice(12, 14)) > 59) return false;
-    } catch {
-      return false;
-    }
+    if (!validQuoteClock(q.timestamp) || q.timestamp.slice(8, 12) < '1500') return false;
     const currentTimestamp = clock.date.replace(/-/g, '') + clock.time.replace(/:/g, '');
     if (q.timestamp > currentTimestamp) return false;
     return latestClosedTradingDate(now, this.config.closedDates) === q.date;
@@ -374,40 +377,54 @@ class WatchlistController {
     const currentTimestamp = clock.date.replace(/-/g, '') + clock.time.replace(/:/g, '');
     return this.stale(symbol) || Boolean(q && q.timestamp > currentTimestamp);
   }
-  /** 盘前清空展示，不修改真实报价和缓存；有当天集合竞价行情后恢复。 */
-  dailyReset(symbol: string) {
-    if (symbol === INDEX_SYMBOL || !this.config.symbols.includes(symbol)) return false;
-    const clock = this.clock(),
-      q = this.quotes.get(symbol);
-    return (
-      clock.phase !== 'closed' &&
-      clock.minute >= 540 &&
-      (!q || q.date !== clock.date || q.timestamp.slice(8, 12) < '0915')
-    );
+  /** 只重置展示。指数从 09:25 接受当日报价，个股和 ETF 从 09:15 接受竞价。 */
+  private pendingQuote(symbol: string, clock = this.clock()): 'reset' | 'waiting' | undefined {
+    if (clock.phase === 'closed' || clock.minute < 540) return;
+    const q = this.quotes.get(symbol);
+    if (isMainlandIndex(symbol)) {
+      if (clock.phase === 'before' || clock.phase === 'auction') return 'reset';
+      // 收盘后沿用收盘校验和过期提示。
+      if (clock.phase === 'settling' || clock.phase === 'after') return;
+      if (
+        !q ||
+        q.date !== clock.date ||
+        q.timestamp.slice(8, 12) < '0925' ||
+        q.timestamp.slice(8) > clock.time.replaceAll(':', '') ||
+        !validQuoteClock(q.timestamp) ||
+        !(q.price > 0) ||
+        Number(q.priceText) !== q.price ||
+        !Number.isFinite(q.percent)
+      )
+        return 'waiting';
+    } else if (
+      this.config.symbols.includes(symbol) &&
+      (clock.phase === 'before' || !q || q.date !== clock.date || q.timestamp.slice(8, 12) < '0915')
+    )
+      return 'reset';
   }
-  resetPrice(symbol: string) {
+  private resetPrice(symbol: string) {
     const q = this.quotes.get(symbol),
       clock = this.clock();
-    if (!q) return '—';
-    if (q.date === clock.date && q.previousClose != null && q.previousClose > 0) {
+    if (!q || !isQuote(q) || !validQuoteClock(q.timestamp)) return '—';
+    if (q.date === clock.date && Number.isFinite(q.previousClose) && q.previousClose != null && q.previousClose > 0) {
       const decimals = q.priceText.split('.')[1]?.length ?? 2;
       return q.previousClose.toFixed(Math.min(decimals, 4));
     }
     // 仅使用上一交易日收盘后的报价，避免将断线时的旧盘中价当成昨收。
-    const date = new Date(clock.date + 'T04:00:00Z');
-    for (let i = 0; i < 30; i++) {
-      date.setUTCDate(date.getUTCDate() - 1);
-      const previous = stockSession(date, this.config.closedDates);
-      if (previous.phase === 'closed') continue;
-      return q.date === previous.date && q.timestamp.slice(8, 12) >= '1500' && q.price != null && q.price > 0
-        ? q.priceText
-        : '—';
-    }
-    return '—';
+    return q.date === previousTradingDate(clock.date, this.config.closedDates) &&
+      q.timestamp.slice(8, 12) >= '1500' &&
+      q.price !== null &&
+      Number(q.priceText) === q.price
+      ? q.priceText
+      : '—';
   }
   displayQuotes() {
+    const clock = this.clock();
     return new Map(
-      [...this.quotes].map(([symbol, quote]) => [symbol, this.dailyReset(symbol) ? { ...quote, percent: 0 } : quote])
+      [...this.quotes].map(([symbol, quote]) => {
+        const pending = this.pendingQuote(symbol, clock);
+        return [symbol, pending ? { ...quote, percent: pending === 'reset' ? 0 : null } : quote];
+      })
     );
   }
   private rotationScope(): { key: string; label: string; symbols: string[]; reason?: string } | null {
@@ -548,10 +565,10 @@ class WatchlistController {
       return this.activity.decorate(item, element);
     }
     const q = this.quotes.get(element.symbol),
-      reset = this.dailyReset(element.symbol),
-      stale = reset || this.stale(element.symbol);
-    const label = reset
-      ? `${percentText(0).padStart(7)}   ${this.resetPrice(element.symbol).padStart(8)}   [${q?.name || element.symbol}]`
+      pending = this.pendingDisplay(element.symbol),
+      stale = !!pending || this.stale(element.symbol);
+    const label = pending
+      ? `${pending.percent.padStart(7)}   ${pending.price.padStart(8)}   [${pending.name}]`
       : q
         ? `${percentText(q.percent).padStart(7)}   ${q.priceText.padStart(8)}   [${q.name}]`
         : `—   —   [${element.symbol}]`;
@@ -563,8 +580,8 @@ class WatchlistController {
       title: '查看详细行情图表',
       arguments: [element.symbol]
     };
-    item.description = reset
-      ? '待今日行情'
+    item.description = pending
+      ? pending.label
       : this.errors.has(element.symbol)
         ? '获取失败'
         : stale
@@ -572,36 +589,54 @@ class WatchlistController {
             ? q.date.slice(5)
             : '缓存'
           : '';
-    item.iconPath = reset
+    item.iconPath = pending
       ? trendIcon(this.context.extensionUri, 0, this.config.colors)
       : this.errors.has(element.symbol)
         ? new vscode.ThemeIcon('warning')
         : trendIcon(this.context.extensionUri, q?.percent, this.config.colors);
-    item.tooltip = this.tooltip(element.symbol);
+    item.tooltip = this.tooltip(element.symbol, pending);
     item.accessibilityInformation = {
-      label: reset
-        ? `${q?.name || element.symbol} ${element.symbol}，昨收 ${this.resetPrice(element.symbol)}，涨跌幅已重置，等待今日行情`
+      label: pending
+        ? `${pending.name} ${element.symbol}，${pending.detail}`
         : `${q?.name || element.symbol} ${element.symbol}，现价 ${q?.priceText || '未知'}，涨跌幅 ${percentText(q?.percent ?? null)}${stale ? '，非实时或缓存' : ''}`
     };
-    if (!reset) this.insights.decorate(item, q, 'a', stale);
+    if (!pending) this.insights.decorate(item, q, 'a', stale);
     return this.activity.decorate(item, element);
   }
-  tooltip(symbol) {
+  private pendingDisplay(symbol: string) {
+    const state = this.pendingQuote(symbol);
+    if (!state) return;
+    const name = this.quotes.get(symbol)?.name || (symbol === INDEX_SYMBOL ? '上证指数' : symbol);
+    if (state === 'waiting') {
+      const label = this.errors.has(symbol) ? '获取失败' : '待获取';
+      return { state, name, price: '—', percent: '—', label, detail: '等待今日 09:25 起的有效指数行情。' };
+    }
+    const price = this.resetPrice(symbol);
+    return {
+      state,
+      name,
+      price,
+      percent: percentText(0),
+      label: '待今日行情',
+      detail: `上个交易日收盘价：${price}\n涨跌幅已重置为 0.00%，等待今日行情；重置值不是实时涨跌幅。`
+    };
+  }
+  private tooltip(symbol, pending: ReturnType<WatchlistController['pendingDisplay']>) {
     const q = this.quotes.get(symbol),
       tip = new vscode.MarkdownString();
     tip.isTrusted = false;
     tip.supportHtml = false;
     tip.appendText(
-      this.dailyReset(symbol)
-        ? `${q?.name || symbol}（${symbol}）\n\n上个交易日收盘价：${this.resetPrice(symbol)}\n涨跌幅已重置为 0.00%，等待今日行情；重置值不是实时涨跌幅。`
+      pending
+        ? `${pending.name}（${symbol}）\n\n${pending.detail}`
         : q
           ? `${q.name}（${symbol}）\n\n现价：${q.priceText}　涨跌幅：${percentText(q.percent)}\n涨跌额：${signed(q.delta, 3)}　昨收：${q.previousClose}\n最高：${q.high ?? '—'}　最低：${q.low ?? '—'}\n行情时间：${q.date} ${quoteClock(q.timestamp)}（北京）`
           : `${symbol}\n尚未获取行情`
     );
     if (this.paused) tip.appendText('\n自动刷新已暂停。');
-    if (this.isLatestClose(symbol))
+    if (!pending && this.isLatestClose(symbol))
       tip.appendText(this.cached.has(symbol) ? '\n最近交易日收盘行情，来自缓存。' : '\n最近交易日收盘行情。');
-    else if (this.stale(symbol) || this.statusStale(symbol, false))
+    else if (!pending && this.statusStale(symbol, false))
       tip.appendText('\n当前为缓存、非当日行情或行情未更新，请核对行情时间。');
     if (this.errors.has(symbol)) tip.appendText('\n' + this.errors.get(symbol));
     if (this.config.groups.length && this.config.symbols.includes(symbol))
@@ -639,7 +674,7 @@ class WatchlistController {
         this.quotes.get(symbol),
         this.errors.get(symbol),
         this.stale(symbol),
-        this.dailyReset(symbol),
+        this.pendingQuote(symbol, clock),
         this.paused
       ]);
       if (signature !== this.signatures.get(symbol)) {
@@ -663,14 +698,16 @@ class WatchlistController {
     }
     const symbol = this.displayedStatusSymbol(),
       q = this.quotes.get(symbol);
-    const reset = this.dailyReset(symbol),
-      stale = reset || this.statusStale(symbol, this.isLatestClose(symbol));
-    const text = reset
-      ? `[${q?.name || symbol}] ${this.resetPrice(symbol)} (${percentText(0)}) · 待今日行情`
+    const pending = this.pendingDisplay(symbol),
+      stale = !!pending || this.statusStale(symbol, this.isLatestClose(symbol));
+    const text = pending
+      ? pending.state === 'reset'
+        ? `[${pending.name}] ${pending.price} (${pending.percent}) · ${pending.label}`
+        : `[${pending.name}] ${this.paused ? '暂停' : pending.label}`
       : q
         ? `[${q.name}] ${q.priceText} (${percentText(q.percent)})${this.paused ? ' · 暂停' : stale ? ' · 未更新' : ''}`
         : `[${symbol === INDEX_SYMBOL ? '上证指数' : symbol}] ${this.errors.has(symbol) ? '获取失败' : '待获取'}`;
-    const tooltip = this.tooltip(symbol);
+    const tooltip = this.tooltip(symbol, pending);
     const scope = this.rotationScope();
     if (scope)
       tooltip.appendText(
@@ -701,7 +738,7 @@ class WatchlistController {
       return this.inflight;
     }
     const allSymbols = [...new Set([INDEX_SYMBOL, ...this.config.symbols])];
-    const symbols = auction ? allSymbols.filter((symbol) => symbol !== INDEX_SYMBOL) : allSymbols;
+    const symbols = auction ? allSymbols.filter((symbol) => !isMainlandIndex(symbol)) : allSymbols;
     const generation = this.generation;
     const abort = (this.abort = new AbortController());
     this.lastAttempt = this.now().getTime();
@@ -710,9 +747,12 @@ class WatchlistController {
       try {
         const result = await this.provider.load(symbols, abort.signal);
         if (this.disposed || abort.signal.aborted || generation !== this.generation) return;
-        const indexError = auction ? this.errors.get(INDEX_SYMBOL) : undefined;
-        this.errors = new Map(result.errors);
-        if (indexError) this.errors.set(INDEX_SYMBOL, indexError);
+        // 竞价只查询个股和 ETF，保留未参与本批查询的指数状态。
+        const errors = new Map(result.errors);
+        if (auction)
+          for (const [symbol, message] of this.errors)
+            if (isMainlandIndex(symbol) && allSymbols.includes(symbol)) errors.set(symbol, message);
+        this.errors = errors;
         for (const [symbol, q] of result.quotes) {
           if (isQuote(q) && q.date <= this.clock().date) {
             this.quotes.set(symbol, q);
@@ -909,7 +949,7 @@ class WatchlistController {
         if (!this.grouping.bucket(id) || payload.symbols.some((s) => !this.config.symbols.includes(s))) return;
         return this.grouping.moveNow(payload.symbols, id, target?.kind === 'stock' ? target.symbol : undefined);
       }
-      const visible = orderedSymbols(this.config.symbols, this.quotes, this.config.sortBy);
+      const visible = orderedSymbols(this.config.symbols, this.displayQuotes(), this.config.sortBy);
       const moving = new Set<string>(payload.symbols);
       if (!moving.size || [...moving].some((symbol) => !visible.includes(symbol))) return;
       if (
@@ -1108,10 +1148,11 @@ class WatchlistController {
       const displayed = this.displayedStatusSymbol();
       const entries = [...new Set([INDEX_SYMBOL, ...this.config.symbols])].map((s) => {
         const q = this.quotes.get(s);
+        const pending = this.pendingDisplay(s);
         return {
           label: q?.name || (s === INDEX_SYMBOL ? '上证指数' : s),
-          description: this.dailyReset(s)
-            ? `${s}  ${this.resetPrice(s)}  ${percentText(0)} · 待今日行情${s === displayed ? '  当前显示' : ''}`
+          description: pending
+            ? `${s}  ${pending.price}  ${pending.percent} · ${pending.label}${s === displayed ? '  当前显示' : ''}`
             : `${s}  ${q?.priceText || '—'}  ${percentText(q?.percent ?? null)}${s === displayed ? '  当前显示' : ''}`,
           symbol: s
         };

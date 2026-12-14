@@ -10,9 +10,13 @@ function latestClosedTradingDate(now: Date, closedDates: string[] = []): string 
   const sameDay = current.phase === 'settling' || current.phase === 'after';
   if (!sameDay && current.phase !== 'closed' && !(current.phase === 'before' && current.minute < 540)) return null;
 
-  const midday = Date.parse(`${current.date}T12:00:00+08:00`);
+  return sameDay ? current.date : previousTradingDate(current.date, closedDates);
+}
+
+function previousTradingDate(date: string, closedDates: string[]): string | null {
+  const midday = Date.parse(`${date}T12:00:00+08:00`);
   // Bound the search for unusual user-specified calendars or invalid clocks.
-  for (let days = sameDay ? 0 : 1; days < 3700; days++) {
+  for (let days = 1; days < 3700; days++) {
     const candidate = new Date(midday - days * 86400000);
     const clock = session(candidate, closedDates);
     if (clock.phase !== 'closed') return clock.date;
@@ -60,4 +64,4 @@ function isConfirmedCloseSnapshot(snapshot: unknown, now: Date, closedDates: str
   });
 }
 
-export { latestClosedTradingDate, isConfirmedCloseSnapshot };
+export { latestClosedTradingDate, previousTradingDate, isConfirmedCloseSnapshot };

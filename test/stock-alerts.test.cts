@@ -403,6 +403,29 @@ test('旧行情、非自选、休市和暂停不弹窗；默认老板键静默�
     c.dispose();
   }
 });
+test('一直提醒在隐藏期间也跳过竞价指数，09:25 不能用盘前的指数报价触发异动', async () => {
+  const s = setup('always');
+  const index = 'sh000001';
+  const batches = [];
+  s.stocks.config.symbols = [index, s.q.symbol];
+  s.stocks.overseas.symbols.hk = [];
+  s.stocks.provider.load = async (symbols) => {
+    batches.push(symbols);
+    const q = { ...s.q, symbol: index, timestamp: '20261104092440' };
+    return { quotes: new Map(symbols.includes(index) ? [[index, q]] : []), errors: new Map() };
+  };
+  try {
+    s.c.setHidden(true);
+    s.setNow('2026-11-04T09:24:40+08:00');
+    await s.c.tick();
+    s.setNow('2026-11-04T09:25:00+08:00');
+    await s.c.tick();
+    assert.deepEqual(batches, [[s.q.symbol], [index, s.q.symbol]]);
+    assert.equal(s.notices.length, 0);
+  } finally {
+    s.c.dispose();
+  }
+});
 test('一直提醒在老板键下继续获取自选行情，关闭模式停止；港股也可提醒', async () => {
   const { c, h, notices, q, calls } = setup('always');
   try {

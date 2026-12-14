@@ -6,6 +6,10 @@ import { quoteVolume } from './insights-data';
 
 const MAX_STOCKS = 100;
 const INDEX_SYMBOL = 'sh000001';
+// 指数与股票可能共用六位代码（如上证指数和平安银行），必须连同市场判定。
+function isMainlandIndex(symbol: string): boolean {
+  return /^(?:sh000|sz399|bj899)\d{3}$/.test(symbol);
+}
 function normalizeSymbol(value: unknown): string {
   if (typeof value !== 'string') throw new Error('股票代码必须是字符串');
   const input = value.trim().toLowerCase();
@@ -170,6 +174,7 @@ class StockProvider {
 export {
   MAX_STOCKS,
   INDEX_SYMBOL,
+  isMainlandIndex,
   normalizeSymbol,
   normalizeSymbols,
   parseQuotes,

@@ -136,8 +136,7 @@ test('盘中旧价、未来时间、非最近交易日、缺失字段不能冒�
     ['无价格', { ...valid, price: null, priceText: '—' }, '2026-12-09T16:00:00+08:00'],
     ['价格字段不一致', { ...valid, priceText: '1.00' }, '2026-12-09T16:00:00+08:00'],
     ['无涨跌幅', { ...valid, percent: null }, '2026-12-09T16:00:00+08:00'],
-    ['无效时间', { ...valid, timestamp: '20261209156100' }, '2026-12-09T16:00:00+08:00'],
-    ['下一交易日9点', valid, '2026-12-10T09:00:00+08:00']
+    ['无效时间', { ...valid, timestamp: '20261209156100' }, '2026-12-09T16:00:00+08:00']
   ]) {
     const h = setup({}, undefined, [value]);
     try {
@@ -149,6 +148,175 @@ test('盘中旧价、未来时间、非最近交易日、缺失字段不能冒�
     } finally {
       h.c.dispose();
     }
+  }
+});
+
+test('上证指数无须加入自选，跨周一09:00自动按昨收归零，重启、恢复显示与选择器一致', async () => {
+  const index = 'sh000001';
+  const close = quote(index, '上证指数', '3629.10', '-0.65', '20261211150100');
+  for (const start of ['08:59:59', '09:12:00', '09:24:59']) {
+    const h = setup({}, undefined, [close]);
+    try {
+      h.setNow('2026-12-14T' + start + '+08:00');
+      h.c.start();
+      if (start === '08:59:59') {
+        assert.equal(h.c.status.text, '[上证指数] 3629.10 (-0.65%)');
+        h.setNow('2026-12-14T09:00:00+08:00');
+        await h.c.tick();
+      }
+      assert.match(h.c.status.text, /^\[上证指数\] 3629\.10 \(0\.00%\)/);
+      h.c.setHidden(true);
+      h.setNow('2026-12-14T09:24:59+08:00');
+      h.c.setHidden(false);
+      await h.c.tick();
+      assert.match(h.c.status.text, /3629\.10 \(0\.00%\)/);
+      assert.equal(h.c.status.color, undefined);
+      assert.match(h.c.status.tooltip.value, /上个交易日收盘价：3629\.10/);
+      assert.doesNotMatch(h.c.status.text + h.c.status.tooltip.value, /未更新|-0\.65%/);
+      let entries;
+      h.api.window.showQuickPick = async (items) => {
+        entries = items;
+      };
+      await h.c.selectStatus();
+      assert.match(entries[0].description, /3629\.10\s+0\.00%.*当前显示/);
+      assert.equal(h.c.stale(index), true);
+      assert.equal(h.c.quotes.get(index).percent, -0.65);
+      assert.equal(h.store.get('stockQuotes')[0].percent, -0.65);
+      assert.equal(h.calls(), 0);
+    } finally {
+      h.c.dispose();
+    }
+  }
+});
+
+test('盘前只认上一交易日的可靠收盘，跳过节假日和自定义休市，缺失时不猜点位', async () => {
+  const close = quote('sh000001', '上证指数', '3629.10', '-0.65', '20260930150100');
+  for (const [cached, price] of [
+    [close, '3629.10'],
+    [undefined, '—'],
+    [{ ...close, date: '2026-09-29', timestamp: '20260929150100' }, '—'],
+    [{ ...close, timestamp: '20260930145959' }, '—'],
+    [{ ...close, timestamp: '20260930156700' }, '—'],
+    [{ ...close, priceText: '3688.00' }, '—']
+  ]) {
+    const h = setup({ 'aShareTurnover.additionalClosedDates': ['2026-10-08'] }, undefined, cached ? [cached] : []);
+    try {
+      h.setNow('2026-10-08T09:20:00+08:00');
+      h.c.start();
+      if (cached === close) assert.equal(h.c.status.text, '[上证指数] 3629.10 (-0.65%)');
+      h.setNow('2026-10-09T09:20:00+08:00');
+      await h.c.tick();
+      assert.equal(h.c.status.text, `[上证指数] ${price} (0.00%) · 待今日行情`);
+      assert.equal(h.calls(), 0);
+    } finally {
+      h.c.dispose();
+    }
+  }
+});
+
+test('盘前手动刷新只取指数昨收，09:25后等有效报价，失败和延迟不带回旧涨跌幅', async () => {
+  const index = 'sh000001';
+  const early = quote(index, '上证指数', '11.30', '0.89', '20261214092000');
+  let result = early;
+  const h = setup({}, async () => {
+    if (!result) throw new Error('接口暂不可用');
+    return { quotes: new Map([[index, result]]), errors: new Map() };
+  });
+  try {
+    h.setNow('2026-12-14T09:20:00+08:00');
+    await h.c.refresh(true);
+    assert.match(h.c.status.text, /11\.20 \(0\.00%\)/);
+    assert.equal(h.c.stale(index), true);
+    result = null;
+    h.setNow('2026-12-14T09:25:00+08:00');
+    await h.c.tick();
+    assert.equal(h.c.status.text, '[上证指数] 获取失败');
+    assert.match(h.c.status.tooltip.value, /接口暂不可用/);
+    result = early;
+    h.setNow('2026-12-14T09:25:10+08:00');
+    await h.c.tick();
+    assert.equal(h.c.status.text, '[上证指数] 待获取');
+    result = quote(index, '上证指数', '11.50', '2.68', '20261214092500');
+    h.setNow('2026-12-14T09:25:20+08:00');
+    await h.c.tick();
+    assert.equal(h.c.status.text, '[上证指数] 11.50 (+2.68%)');
+    assert.equal(h.c.status.color.id, 'charts.red');
+    assert.equal(h.c.stale(index), false);
+    assert.equal(h.calls(), 4);
+  } finally {
+    h.c.dispose();
+  }
+});
+
+test('指数自选、轮播和分组排序同步归零，竞价只取个股和 ETF，09:25 再取指数', async () => {
+  const indices = ['sh000001', 'sh000300', 'sz399001', 'sz399006', 'bj899050'];
+  const auction = ['sz' + '000001', 'sh510300'];
+  const symbols = [...indices, ...auction];
+  const batches = [];
+  const h = setup(
+    {
+      'aShareTurnover.stocks.symbols': symbols,
+      'aShareTurnover.stocks.sortBy': 'percentDesc',
+      'aShareTurnover.stocks.groups': [{ id: 'g', name: '观察', symbols }],
+      'aShareTurnover.stocks.statusBarRotation': 'group',
+      'aShareTurnover.stocks.statusBarRotationGroup': 'g',
+      'aShareTurnover.stocks.statusBarRotationIntervalSeconds': 1
+    },
+    async (batch) => {
+      batches.push(batch);
+      const stamp = batches.length === 1 ? '20261214091500' : '20261214092500';
+      return { quotes: new Map(batch.map((s) => [s, quote(s, s, '11.50', '2.68', stamp)])), errors: new Map() };
+    },
+    symbols.map((s) => quote(s, s, '11.30', '5.00', '20261211150000'))
+  );
+  try {
+    h.setNow('2026-12-14T09:15:00+08:00');
+    await h.c.tick();
+    assert.deepEqual(batches, [auction]);
+    assert.deepEqual(h.c.grouping.children('g').map((e) => e.symbol), [...auction, ...indices]);
+    for (const [i, symbol] of indices.entries()) {
+      h.setNow('2026-12-14T09:15:0' + i + '+08:00');
+      await h.c.tick();
+      assert.equal(h.c.displayedStatusSymbol(), symbol);
+      assert.match(h.c.status.text, /11\.30 \(0\.00%\)/);
+      const item = h.c.getTreeItem(h.c.element(symbol));
+      assert.match(item.label, /0\.00%.*11\.30/);
+      assert.equal(item.iconPath.id, 'dash');
+      assert.doesNotMatch(item.tooltip.value, /未更新|5\.00%/);
+    }
+    h.setNow('2026-12-14T09:25:00+08:00');
+    await h.c.tick();
+    assert.deepEqual(batches, [auction, symbols]);
+    for (const s of indices) assert.match(h.c.getTreeItem(h.c.element(s)).label, /\+2\.68%.*11\.50/);
+  } finally {
+    h.c.dispose();
+  }
+});
+
+test('仅自选指数时暂停、恢复及切换固定指数不提前请求，旧日报价不能恢复涨跌幅', async () => {
+  const symbol = 'sh000300';
+  const previous = quote(symbol, '沪深300', '4000.00', '-2.00', '20261211150100');
+  const h = setup(
+    { 'aShareTurnover.stocks.symbols': [symbol] },
+    async () => ({ quotes: new Map([[symbol, previous]]), errors: new Map() }),
+    [previous]
+  );
+  try {
+    h.setNow('2026-12-14T09:23:45+08:00');
+    h.c.start();
+    await h.c.togglePause();
+    await h.c.selectStatus(symbol);
+    assert.match(h.c.status.text, /沪深300.*4000\.00 \(0\.00%\)/);
+    assert.match(h.c.status.tooltip.value, /暂停/);
+    await h.c.togglePause();
+    assert.equal(h.calls(), 0);
+    h.setNow('2026-12-14T09:25:00+08:00');
+    await h.c.tick();
+    assert.equal(h.calls(), 1);
+    assert.equal(h.c.status.text, '[沪深300] 待获取');
+    assert.doesNotMatch(h.c.getTreeItem(h.c.element(symbol)).label, /-2\.00%/);
+  } finally {
+    h.c.dispose();
   }
 });
 
@@ -367,6 +535,24 @@ test('拖动向上向下或分组末尾排序，刷新与重启保留顺序且�
     } finally {
       restored.dispose();
     }
+  } finally {
+    h.c.dispose();
+  }
+});
+
+test('盘前拖动按归零后的可见顺序保存，不按昨日涨跌幅重排', async () => {
+  const symbols = ['sh000001', 'sh600519', 'sh510300'];
+  const h = setup(
+    { 'aShareTurnover.stocks.symbols': symbols, 'aShareTurnover.stocks.sortBy': 'percentDesc' },
+    undefined,
+    symbols.map((symbol, i) => quote(symbol, symbol, '11.30', String(i), '20261211150100'))
+  );
+  try {
+    h.setNow('2026-12-14T09:10:00+08:00');
+    assert.deepEqual(h.c.getChildren(h.c.group).map((e) => e.symbol), symbols);
+    await dragController(h).handleDrop(h.c.element(symbols[1]), drag(h, [symbols[2]]), { isCancellationRequested: false });
+    assert.deepEqual(h.c.config.symbols, [symbols[0], symbols[2], symbols[1]]);
+    assert.equal(h.calls(), 0);
   } finally {
     h.c.dispose();
   }

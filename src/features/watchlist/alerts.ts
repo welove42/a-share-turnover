@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { stockSession, timeToMinute } from '../turnover/market';
 import { localClock, parseOverseasQuotes } from './overseas/controller';
 import { normalizeOverseas } from './overseas/symbols';
-import { normalizeSymbols } from './quotes';
+import { isMainlandIndex, normalizeSymbols } from './quotes';
 import { LimitAlertTracker, LIMIT_EVENT_LABELS } from './limit-alerts';
 const KEY = 'stockAlertDays';
 const MEMBERSHIP_KEYS = ['stocks.symbols', 'stocks.hkSymbols', 'stocks.usSymbols'];
@@ -98,6 +98,8 @@ class StockAlerts {
       return false;
     try {
       const lag = clock.minute - timeToMinute(q.timestamp.slice(8, 12));
+      if (market === 'a' && isMainlandIndex(q.symbol) && (clock.phase === 'auction' || q.timestamp.slice(8, 12) < '0925'))
+        return false;
       return lag >= 0 && lag <= 2;
     } catch {
       return false;
@@ -197,8 +199,12 @@ class StockAlerts {
     this.inflight = (async () => {
       for (const market of ['a', 'hk', 'us']) {
         if (abort.signal.aborted || !this.allowed()) return;
-        const symbols = market === 'a' ? this.stocks.config.symbols : this.stocks.overseas.symbols[market];
-        if (!symbols.length || !this.clock(market).polling) {
+        const clock = this.clock(market);
+        const symbols =
+          market === 'a'
+            ? this.stocks.config.symbols.filter((symbol) => clock.phase !== 'auction' || !isMainlandIndex(symbol))
+            : this.stocks.overseas.symbols[market];
+        if (!symbols.length || !clock.polling) {
           if (market === 'a') this.limits.clear();
           continue;
         }
