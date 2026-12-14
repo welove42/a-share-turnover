@@ -156,8 +156,8 @@ function snapshotFreshness(snapshot: AttributionSnapshot, now: Date, closedDates
         `指数行情已到达收盘时点，已覆盖成分中有 ${pending} 只尚无 15:00 或之后的报价，行业收盘贡献仍待确认。`
       );
   }
-  const warning = warnings.join(' ');
-  return { warning: warning || undefined, note: warning || (intraday ? '盘中快照，待当日收盘确认。' : '') };
+  const warning = [snapshot.referenceWarning, ...warnings].filter(Boolean).join(' ');
+  return { warning: warning || undefined, note: warnings.join(' ') || (intraday ? '盘中快照，待当日收盘确认。' : '') };
 }
 
 function displaySnapshot(snapshot: AttributionSnapshot, now: Date, closedDates: string[]): AttributionSnapshot {

@@ -18,7 +18,8 @@ interface ReferenceTable {
 }
 export interface IndexReference {
   cacheNote?: string;
-  membershipDate: string;
+  basis?: 'sseShares';
+  membershipDate: string | null;
   weightDate: string;
   totalCount: number;
   weights: Map<string, number>;
@@ -206,7 +207,8 @@ export class CsiReferenceProvider {
     const code = index.slice(2);
     const base = `${CSI}/${kind}/${code}${kind}.xls`;
     // 冷启动时只重试失败的文件。有可用旧表时短等一次，给后续实时行情留出预算。
-    const attempts = cached ? [2500] : [8000, 4500];
+    // 上证还有独立的股本估算法，避免连续等待同一下载站 14 秒。其他指数保留原有重试时限。
+    const attempts = cached ? [2500] : index === 'sh000001' ? [3000, 2000] : [8000, 4500];
     let reason = '下载失败';
     for (const [attempt, timeout] of attempts.entries()) {
       signal.throwIfAborted();

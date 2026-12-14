@@ -371,6 +371,35 @@ test('盘中已有刷新时只在15:01确认一次，15:00及15:02均不自动�
   }
 });
 
+test('上证备用口径在页面和 AI 均标注，官方源恢复时不能跨来源计算 5 分钟贡献', async () => {
+  const { c, clock, requests, messages, commands } = controller();
+  const warning = '按沪市 A 股发行股本和昨收估算板块贡献';
+  try {
+    c.request(selection(1, 'day', other));
+    requests[0].resolve({
+      ...snapshot(other, clock.time),
+      referenceWarning: warning,
+      weightSource: '备用估算',
+      note: '仅覆盖 A 股'
+    });
+    await c.inflight;
+    const displayed = messages.at(-1).data;
+    assert.equal(displayed.freshnessWarning, warning);
+    assert.match(displayed.note, /盘中快照.*仅覆盖 A 股/);
+    c.analyze();
+    assert.equal(commands.at(-1)[1].freshnessWarning, warning);
+    clock.time += 300_000;
+    c.tick();
+    requests.at(-1).resolve(snapshot(other, clock.time));
+    await c.inflight;
+    const recovered = messages.at(-1).data;
+    assert.equal(recovered.freshnessWarning, undefined);
+    assert.equal(recovered.availablePeriods['5m'], false);
+  } finally {
+    c.dispose();
+  }
+});
+
 test('收盘前最后一笔行情跨过15:00仍标记盘中快照，指数先到收盘时逐只核对成分，AI得到相同警示', async () => {
   const { c, clock, requests, messages, commands } = controller();
   try {
