@@ -8,6 +8,7 @@ import { withSectorDeadline } from './request';
 import { ChartComments } from '../charts/comment-session';
 import { loadSectorComments, supportsSectorComments } from './comments';
 import { AttributionController } from './attribution-controller';
+import { IndexAttributionProvider } from './index-attribution';
 
 /** 只获取当前列表页或云图所需行情，按查询条件分开缓存。 */
 export class SectorBoard implements vscode.Disposable {
@@ -34,8 +35,9 @@ export class SectorBoard implements vscode.Disposable {
   private displayedRows = new Map<string, string>();
   private selectedCode = '';
   private query: BoardQuery = { view: 'table', page: 1, sort: 'percent', direction: 'gainers', search: '', mapSort: 'amount' };
-  constructor(private owner: any, private provider = new SectorBoardProvider(), commentProvider = { load: loadSectorComments }, attributionProvider?: any) {
+  constructor(private owner: any, private provider = new SectorBoardProvider(), commentProvider = { load: loadSectorComments }, attributionProvider = new IndexAttributionProvider()) {
     this.provider.attach?.(owner.context.globalState);
+    attributionProvider.attach?.(owner.context.globalState);
     this.attribution = new AttributionController(() => owner.now(), (message) => this.send(message), attributionProvider, () => owner.closedDates || []);
     this.comments = new ChartComments({
       load: (code, signal, onPartial) =>

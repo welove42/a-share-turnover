@@ -1,4 +1,3 @@
-import { readFirstSheet } from 'xls-reader';
 import { requestBuffer, requestJson } from '../../core/network/http';
 import type {
   AttributionIndex,
@@ -6,29 +5,15 @@ import type {
   AttributionSnapshot,
   AttributionStock
 } from '../../shared/market-attribution';
-import { normalizeDate, shanghaiClock, session } from '../turnover/market';
+import { shanghaiClock, session } from '../turnover/market';
 import { StockProvider } from '../watchlist/quotes';
+import { CsiReferenceProvider, NAMES, type IndexReference, type SupportedIndex } from './attribution-reference';
+export { parseCsiTable, joinCsiReference } from './attribution-reference';
 
-const CSI = 'https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/file/autofile';
 const QUOTE_HOSTS = ['push2.eastmoney.com', '82.push2.eastmoney.com'];
 const QUOTE_FIELDS = 'f12,f13,f14,f2,f18,f5,f100,f103,f124';
 const BATCH_SIZE = 250;
 const MAX_QUOTE_LAG = 2 * 60_000;
-const NAMES = { sh000001: '上证指数', sh000300: '沪深300' } as const;
-type SupportedIndex = keyof typeof NAMES;
-type TableKind = 'cons' | 'closeweight';
-interface ReferenceTable {
-  date: string;
-  members: Set<string>;
-  weights: Map<string, number>;
-}
-interface IndexReference {
-  membershipDate: string;
-  weightDate: string;
-  totalCount: number;
-  weights: Map<string, number>;
-  excludedBCount: number;
-}
 interface Quote {
   symbol: string;
   name: string;
@@ -38,81 +23,6 @@ interface Quote {
   industry: string;
   concepts?: string[];
   tencent?: boolean;
-}
-
-// 文件日期和指数代码来自工作表内的每一行。HTTP 更新时间不表示成员或权重生效日期。
-export function parseCsiTable(
-  rows: readonly (readonly unknown[])[],
-  index: SupportedIndex,
-  kind: TableKind
-): ReferenceTable {
-  const header = rows[0] || [];
-  const position = (field: string) => {
-    const col = header.findIndex((x) => typeof x === 'string' && x.replace(/\s+/g, '').toLowerCase() === field);
-    if (col < 0) throw new Error('中证指数文件缺少必要列');
-    return col;
-  };
-  const dateCol = position('日期date'),
-    indexCol = position('指数代码indexcode'),
-    stockCol = position('成份券代码constituentcode'),
-    exchangeCol = position('交易所exchange');
-  const weightCol = kind === 'closeweight' ? position('权重(%)weight') : -1;
-  let date = '';
-  const members = new Set<string>(),
-    weights = new Map<string, number>();
-  for (const row of rows.slice(1)) {
-    const rawDate = String(row[dateCol] ?? ''),
-      code = row[stockCol],
-      market = row[exchangeCol];
-    const rowDate = normalizeDate(rawDate);
-    const prefix = market === '上海证券交易所' ? 'sh' : market === '深圳证券交易所' ? 'sz' : undefined;
-    if (
-      row[indexCol] !== index.slice(2) ||
-      !prefix ||
-      typeof code !== 'string' ||
-      !/^\d{6}$/.test(code) ||
-      (date && rowDate !== date)
-    )
-      throw new Error('中证指数文件的日期、市场或证券代码不符');
-    date = rowDate;
-    const symbol = prefix + code;
-    if (members.has(symbol)) throw new Error('中证指数文件存在重复成分');
-    members.add(symbol);
-    if (weightCol >= 0) {
-      const weight = row[weightCol];
-      if (typeof weight !== 'number' || !Number.isFinite(weight) || weight < 0 || weight > 100)
-        throw new Error('中证指数成分权重无效');
-      weights.set(symbol, weight);
-    }
-  }
-  if (!members.size || (index === 'sh000300' && members.size !== 300)) throw new Error('中证指数成分记录不完整');
-  if (kind === 'closeweight') {
-    const sum = Array.from(weights.values()).reduce((a, b) => a + b, 0);
-    // 文件以千分之一个百分点公布，可因逐行舍入而略偏离 100%。
-    if (Math.abs(sum - 100) > 0.0005 * members.size + 0.01) throw new Error('中证指数权重合计异常');
-  }
-  return { date, members, weights };
-}
-
-export function joinCsiReference(members: ReferenceTable, weightTable: ReferenceTable): IndexReference {
-  if (weightTable.date > members.date) throw new Error('成分名单日期早于权重日期');
-  const weights = new Map<string, number>();
-  let excludedBCount = 0;
-  for (const symbol of members.members) {
-    if (symbol.startsWith('sh900')) {
-      excludedBCount++;
-      continue;
-    }
-    const weight = weightTable.weights.get(symbol);
-    if (weight !== undefined && weight > 0) weights.set(symbol, weight);
-  }
-  return {
-    membershipDate: members.date,
-    weightDate: weightTable.date,
-    totalCount: members.members.size,
-    weights,
-    excludedBCount
-  };
 }
 
 function label(x: unknown): string {
@@ -249,38 +159,22 @@ function timelyBenchmark(timestamp: number, now: number, closedDates: string[]):
 }
 
 export class IndexAttributionProvider {
-  private readonly cached = new Map<SupportedIndex, { at: number; reference: IndexReference }>();
+  private readonly references: CsiReferenceProvider;
   private preferredHost = QUOTE_HOSTS[0];
   private readonly retryAt = new Map<string, number>();
   private readonly tags = new Map<string, { date: string; concepts: string[] }>();
   constructor(
-    private readonly bytes = requestBuffer,
+    bytes = requestBuffer,
     private readonly json = requestJson,
     private readonly now = Date.now,
     private readonly indexBackup = new StockProvider(),
     private readonly budgetMs = 24_000
-  ) {}
+  ) {
+    this.references = new CsiReferenceProvider(bytes, json, now);
+  }
 
-  private async reference(index: SupportedIndex, signal: AbortSignal): Promise<IndexReference> {
-    const now = this.now(),
-      cached = this.cached.get(index);
-    if (cached && now >= cached.at && now - cached.at < 60 * 60_000) return cached.reference;
-    const code = index.slice(2);
-    const read = async (kind: TableKind) => {
-      const b = await this.bytes(`${CSI}/${kind}/${code}${kind}.xls`, signal, {
-        Referer: 'https://www.csindex.com.cn/'
-      });
-      signal.throwIfAborted();
-      if (b.length < 512 || b.readBigUInt64BE(0) !== 0xd0cf11e0a1b11ae1n)
-        throw new Error('中证指数未提供有效的 XLS 文件');
-      const sheet = readFirstSheet(b);
-      if (!sheet) throw new Error('中证指数文件没有工作表');
-      return parseCsiTable(sheet.rows, index, kind);
-    };
-    const [members, weights] = await Promise.all([read('cons'), read('closeweight')]);
-    const reference = joinCsiReference(members, weights);
-    this.cached.set(index, { at: now, reference });
-    return reference;
+  attach(storage: Parameters<CsiReferenceProvider['attach']>[0]) {
+    this.references.attach(storage);
   }
 
   private async backupStocks(symbols: string[], signal: AbortSignal): Promise<Quote[]> {
@@ -429,7 +323,23 @@ export class IndexAttributionProvider {
     signal.throwIfAborted();
     const budget = AbortSignal.timeout(this.budgetMs);
     const active = AbortSignal.any([signal, budget]);
-    const reference = await this.reference(index, active);
+    let reference: IndexReference;
+    try {
+      reference = await this.references.load(index, active);
+    } catch (error) {
+      active.throwIfAborted();
+      // 无法归因时只补查指数，不把单独的指数报价写入归因历史或覆盖上次有效结果。
+      const [quote] = await this.batch([index], active, { index, closedDates }).catch(() => []);
+      active.throwIfAborted();
+      if (!quote) throw error;
+      const { date, time } = shanghaiClock(new Date(quote.timestamp));
+      const percent = 100 * (quote.price / quote.previousClose - 1);
+      const move = (percent > 0 ? '+' : '') + percent.toFixed(2) + '%';
+      throw new Error(
+        `${NAMES[index]} ${quote.price.toFixed(2)}（${move}，${date} ${time} 北京时间）。${error.message}`
+      );
+    }
+    active.throwIfAborted();
     const symbols = [index, ...reference.weights.keys()];
     // 首批同时校验指数和行情源；行情源均失败时，无需继续请求全市场。
     const first = await this.batch(symbols.slice(0, BATCH_SIZE), active, { index, closedDates });
@@ -453,6 +363,7 @@ export class IndexAttributionProvider {
     }
     signal.throwIfAborted();
     const snapshot = calculateIndexAttribution(index, reference, quotes);
+    if (reference.cacheNote) snapshot.note = reference.cacheNote + snapshot.note;
     if (budget.aborted) snapshot.note = '本轮限时内仅取得部分批次。' + snapshot.note;
     return snapshot;
   }

@@ -158,6 +158,202 @@ const savedIndex = (time = '20261201100000') => ({
   })
 });
 
+const memoryStore = () => {
+  const records = new Map();
+  return {
+    records,
+    get: (key) => structuredClone(records.get(key)),
+    update: async (key, value) => records.set(key, JSON.parse(JSON.stringify(value)))
+  };
+};
+const freshQuotes = (time) => async (url) =>
+  payload(requested(new URL(url)).map((code) => quote(code, 101, 100, { f124: time / 1000 })));
+
+test('权重超时只重试权重，采用官方目录的同一文件版本号，权重日期仍取工作表', async (t) => {
+  const f = fixtures(t, 3);
+  const files = [];
+  let directory = 0;
+  const bytes = async (url) => {
+    files.push(url);
+    if (url.endsWith('closeweight.xls')) throw new Error('数据请求超时（8秒）');
+    return f.bytes(url);
+  };
+  const json = async (url) => {
+    if (new URL(url).hostname !== 'www.csindex.com.cn') return freshQuotes(now)(url);
+    directory++;
+    const base = files.find((u) => u.endsWith('closeweight.xls'));
+    return { data: { 样本权重: [{ filePath: base + '?20261201095555' }] } };
+  };
+  const provider = new IndexAttributionProvider(bytes, json, () => now, savedIndex());
+  const snap = await provider.load(idx, new AbortController().signal);
+  assert.equal(snap.coverageCount, 3);
+  assert.equal(snap.weightDate, '2026-10-30');
+  assert.equal(directory, 1);
+  assert.equal(files.length, 3);
+  assert.equal(files[2], files[1] + '?20261201095555');
+});
+
+test('首次缺权重只显示指数与失败项，目录地址不可信时回原地址，下次只补缺表', async (t) => {
+  const f = fixtures(t, 3);
+  const files = [],
+    batches = [];
+  const bytes = async (url) => {
+    files.push(url);
+    if (url.includes('closeweight') && files.length <= 3) throw new Error('下载超时');
+    return f.bytes(url);
+  };
+  const json = async (url) => {
+    if (new URL(url).hostname === 'www.csindex.com.cn')
+      return { data: { 样本权重: [{ filePath: 'https://example.org/000001closeweight.xls?20261201093000' }] } };
+    batches.push(requested(new URL(url)));
+    return freshQuotes(now)(url);
+  };
+  const provider = new IndexAttributionProvider(bytes, json, () => now, savedIndex());
+  const signal = new AbortController().signal;
+  await assert.rejects(provider.load(idx, signal), /上证指数 101\.00.*2026-12-01 10:00:00.*收盘权重表下载超时/);
+  assert.deepEqual(batches, [['000001']]);
+  assert.equal(files[1], files[2]);
+  assert.equal((await provider.load(idx, signal)).coverageCount, 3);
+  assert.deepEqual(files, [files[0], files[1], files[1], files[1]]);
+});
+
+test('重启只复用已核实的参考文件，重查行情，超过一小时更新失败后短暂退避且不延长缓存寿命', async (t) => {
+  const f = fixtures(t, 3),
+    storage = memoryStore();
+  const first = new IndexAttributionProvider(f.bytes, freshQuotes(now), () => now, savedIndex());
+  const signal = new AbortController().signal;
+  first.attach(storage);
+  await first.load(idx, signal);
+  assert.equal(storage.records.size, 2);
+  const saved = structuredClone(storage.records);
+  let time = now + 60_000,
+    attempts = 0;
+  const offline = async () => {
+    attempts++;
+    throw new Error('下载超时');
+  };
+  const second = new IndexAttributionProvider(
+    offline,
+    (url) => freshQuotes(time)(url),
+    () => time,
+    savedIndex()
+  );
+  second.attach(storage);
+  const restarted = await second.load(idx, signal);
+  assert.equal(attempts, 0);
+  assert.equal(restarted.asOf, time);
+  assert.match(restarted.note, /成分名单使用本地缓存（2026-11-30）。收盘权重表使用本地缓存（2026-10-30）/);
+  time = now + 3_600_000;
+  const fallback = await second.load(idx, signal);
+  assert.equal(attempts, 2);
+  assert.equal(fallback.coverageCount, 3);
+  assert.equal(fallback.asOf, time);
+  assert.match(fallback.note, /更新失败，使用本地缓存/);
+  time += 60_000;
+  assert.equal((await second.load(idx, signal)).asOf, time);
+  assert.equal(attempts, 2);
+  assert.deepEqual(storage.records, saved);
+  time += 4 * 60_000;
+  await second.load(idx, signal);
+  assert.equal(attempts, 4);
+  time = now + 8 * 86_400_000;
+  await assert.rejects(second.load(idx, signal), /成分名单下载超时、收盘权重表下载超时/);
+});
+
+test('重启拒用错指数、未来、过旧、缺行、重复或异常权重缓存，独立重新下载损坏的文件', async (t) => {
+  const f = fixtures(t, 3),
+    storage = memoryStore();
+  const signal = new AbortController().signal;
+  const create = () => {
+    const p = new IndexAttributionProvider(f.bytes, freshQuotes(now), () => now, savedIndex());
+    p.attach(storage);
+    return p;
+  };
+  await create().load(idx, signal);
+  for (const [kind, corrupt] of [
+    ['cons', (r) => (r.index = 'other')],
+    ['cons', (r) => (r.at = now + 1)],
+    ['cons', (r) => (r.date = '2026-10-31')],
+    ['cons', (r) => r.rows.pop()],
+    ['cons', (r) => (r.rows[1] = r.rows[0])],
+    ['closeweight', (r) => (r.date = '2026-10-01')],
+    ['closeweight', (r) => (r.rows[1][1] = 99)],
+    ['closeweight', (r) => (r.date = '2026-12-02')]
+  ]) {
+    const count = f.refRequests();
+    corrupt([...storage.records.values()].find((v) => v.kind === kind));
+    assert.equal((await create().load(idx, signal)).coverageCount, 3);
+    assert.equal(f.refRequests(), count + 1);
+  }
+});
+
+test('首轮名单下载卡住时到期中止，只补取名单，已取得的权重不会重查', async (t) => {
+  const f = fixtures(t, 3),
+    calls = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const bytes = async (url, signal) => {
+    calls.push({ url, signal });
+    if (calls.length === 1) return new Promise(() => {});
+    return f.bytes(url);
+  };
+  const provider = new IndexAttributionProvider(bytes, freshQuotes(now), () => now, savedIndex());
+  const result = provider.load(idx, new AbortController().signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(8000);
+  assert.equal((await result).coverageCount, 3);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls.length, 3);
+  assert.match(calls[0].url, /cons\.xls$/);
+  assert.equal(calls[2].url, calls[0].url);
+});
+
+test('新权重早于新版名单发布时拒绝混算，下一次只更新旧名单，无需等一小时', async (t) => {
+  const f = fixtures(t, 3),
+    storage = memoryStore();
+  const signal = new AbortController().signal;
+  const create = () => {
+    const p = new IndexAttributionProvider(f.bytes, freshQuotes(now), () => now, savedIndex());
+    p.attach(storage);
+    return p;
+  };
+  await create().load(idx, signal);
+  for (const row of storage.records.values()) row.date = row.kind === 'cons' ? '2026-11-27' : '2026-11-30';
+  const restarted = create();
+  await assert.rejects(restarted.load(idx, signal), /成分名单日期早于权重日期/);
+  assert.equal((await restarted.load(idx, signal)).weightDate, '2026-11-30');
+  assert.equal(f.refRequests(), 3);
+});
+
+test('切走时终止两张表，忽略晚到的响应，不重试、不补查指数、不写缓存', async (t) => {
+  const f = fixtures(t, 3),
+    storage = memoryStore(),
+    cancel = new AbortController();
+  const pending = [];
+  const bytes = (url, signal) => new Promise((resolve) => pending.push({ signal, reply: () => resolve(f.bytes(url)) }));
+  let queries = 0;
+  const provider = new IndexAttributionProvider(
+    bytes,
+    async () => {
+      queries++;
+    },
+    () => now,
+    savedIndex()
+  );
+  provider.attach(storage);
+  const result = provider.load(idx, cancel.signal);
+  assert.equal(pending.length, 2);
+  cancel.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+  for (const r of pending) {
+    assert.equal(r.signal.aborted, true);
+    r.reply();
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(queries, 0);
+  assert.equal(pending.length, 2);
+  assert.equal(storage.records.size, 0);
+});
+
 test('两主机故障后冷却，后续批次直接使用备用且不重复遍历全市场', async (t) => {
   const f = fixtures(t, 600);
   let failed = 0;
