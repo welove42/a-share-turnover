@@ -7,9 +7,50 @@ import { isMainlandIndex, normalizeSymbols, percentText } from './quotes';
 import { LimitAlertTracker, LIMIT_EVENT_LABELS } from './limit-alerts';
 import { RapidAlertTracker, rapidOptions, type RapidMove } from './rapid-alerts';
 const KEY = 'stockAlertDays';
+const PRICE_KEY = 'stockPriceAlertsV1';
 const MEMBERSHIP_KEYS = ['stocks.symbols', 'stocks.hkSymbols', 'stocks.usSymbols'];
 type AlertMembership = { a: string[]; hk: string[]; us: string[] };
 type Market = keyof AlertMembership;
+
+/** User-defined per-symbol thresholds. Empty fields are represented by undefined. */
+export interface PriceAlertRule {
+  upper?: number;
+  lower?: number;
+  rise?: number;
+  fall?: number;
+}
+
+type PriceAlertRules = Record<string, PriceAlertRule>;
+
+function validRule(value: unknown): value is PriceAlertRule {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return ['upper', 'lower', 'rise', 'fall'].every((key) => {
+    const item = (value as any)[key];
+    return item === undefined || (typeof item === 'number' && Number.isFinite(item) && item > 0);
+  });
+}
+
+function readRules(context): PriceAlertRules {
+  const saved = context.globalState.get(PRICE_KEY, {});
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+  const result: PriceAlertRules = {};
+  for (const [symbol, value] of Object.entries(saved))
+    if (/^(sh|sz|bj|hk|us)[\w.:-]+$/i.test(symbol) && validRule(value)) {
+      const rule: PriceAlertRule = {};
+      for (const key of ['upper', 'lower', 'rise', 'fall'] as const) {
+        const number = (value as any)[key];
+        if (number !== undefined) rule[key] = number;
+      }
+      if (Object.keys(rule).length) result[symbol] = rule;
+    }
+  return result;
+}
+
+function priceAlertMessage(q, market: Market, labels: string[]) {
+  const currency = { a: '元', hk: '港元', us: '美元' }[market];
+  const price = q.priceText || (Number.isFinite(q.price) ? q.price.toFixed(market === 'a' ? 2 : 3) : '—');
+  return `${q.name}（${q.symbol}）${labels.join('、')}，现价 ${price} ${currency}（${percentText(q.percent)}）`;
+}
 
 function rapidMessage(q, market: Market, move: RapidMove, events: string[]) {
   const up = move.direction === 'up';
@@ -40,6 +81,8 @@ class StockAlerts {
   declare inflight: any;
   declare hidden: any;
   declare disposed: boolean | undefined;
+  private rules: PriceAlertRules;
+  private rulesWrite: Promise<void>;
 
   constructor(context, stocks, { now = () => new Date() } = {}) {
     this.context = context;
@@ -49,6 +92,8 @@ class StockAlerts {
     const saved = context.globalState.get(KEY, {});
     this.sent = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved } : {};
     this.write = Promise.resolve();
+    this.rules = readRules(context);
+    this.rulesWrite = Promise.resolve();
     this.membership = this.readMembership();
     this.options = this.readOptions();
     this.pauseListener = stocks.onDidChangePause?.(() => {
@@ -108,6 +153,137 @@ class StockAlerts {
     this.membership = next;
     this.abort?.abort();
     this.last = -Infinity;
+  }
+  private saveRules() {
+    const snapshot = Object.fromEntries(
+      Object.entries(this.rules).filter(([symbol]) =>
+        (['a', 'hk', 'us'] as const).some((market) => this.membership[market].includes(symbol))
+      )
+    );
+    this.rulesWrite = this.rulesWrite
+      .catch(() => {})
+      .then(() => this.context.globalState.update(PRICE_KEY, snapshot))
+      .catch(() => {});
+    return this.rulesWrite;
+  }
+  private ruleFor(symbol: string): PriceAlertRule | undefined {
+    return this.rules[symbol];
+  }
+  private saveSent() {
+    const saved = { ...this.sent };
+    this.write = this.write
+      .catch(() => {})
+      .then(() => this.context.globalState.update(KEY, saved))
+      .catch(() => {});
+    return this.write;
+  }
+  private resetPriceSent(symbol: string) {
+    for (const key of Object.keys(this.sent)) if (key.startsWith(`${symbol}:price-`)) delete this.sent[key];
+  }
+  /** Configure thresholds for one stock from the tree context menu or command palette. */
+  async configure(element?: { symbol?: string; kind?: string; market?: Market } | string) {
+    if (this.disposed || this.hidden) return;
+    let symbol = typeof element === 'string' ? element : element?.symbol;
+    let market: Market | undefined = typeof element === 'object' ? element?.market : undefined;
+    if (!market && typeof element === 'object' && element?.kind === 'stock') market = 'a';
+    if (!market && symbol) market = symbol.toLowerCase().startsWith('hk') ? 'hk' : symbol.toLowerCase().startsWith('us') ? 'us' : 'a';
+    const entries: Array<{ label: string; description: string; symbol: string; market: Market }> = [];
+    if (!symbol) {
+      for (const current of this.membership.a)
+        entries.push({
+          label: this.stocks.quotes.get(current)?.name || current,
+          description: `A股 · ${current}`,
+          symbol: current,
+          market: 'a'
+        });
+      for (const current of this.membership.hk)
+        entries.push({
+          label: this.stocks.overseas.quotes.get(current)?.name || current,
+          description: `港股 · ${current}`,
+          symbol: current,
+          market: 'hk'
+        });
+      for (const current of this.membership.us)
+        entries.push({
+          label: this.stocks.overseas.quotes.get(current)?.name || current,
+          description: `美股 · ${current}`,
+          symbol: current,
+          market: 'us'
+        });
+      if (!entries.length) {
+        void vscode.window.showInformationMessage('还没有自选股，请先添加后再设置价格提醒。');
+        return;
+      }
+      const selected = await vscode.window.showQuickPick(entries, {
+        title: '选择要设置提醒的自选股',
+        placeHolder: '输入名称或代码搜索'
+      });
+      if (!selected) return;
+      ({ symbol, market } = selected);
+    }
+    if (!symbol || !market || !this.membership[market].includes(symbol)) return;
+    const name = market === 'a' ? this.stocks.quotes.get(symbol)?.name : this.stocks.overseas.quotes.get(symbol)?.name;
+    const current = this.rules[symbol] || {};
+    const action = await vscode.window.showQuickPick(
+      [
+        { label: '设置 / 修改提醒', action: 'set' },
+        { label: '清除这只股票的提醒', action: 'clear' }
+      ],
+      { title: `${name || symbol}（${symbol}）的价格提醒` }
+    );
+    if (!action) return;
+    if (action.action === 'clear') {
+      if (this.rules[symbol]) {
+        delete this.rules[symbol];
+        this.resetPriceSent(symbol);
+        await Promise.all([this.saveRules(), this.saveSent()]);
+        void vscode.window.showInformationMessage(`已清除 ${name || symbol} 的价格提醒。`);
+      }
+      return;
+    }
+    const decimals = market === 'a' ? 2 : 3;
+    const cancelled = Symbol('cancelled');
+    const ask = async (label: string, value: number | undefined, validator: (value: number) => boolean) => {
+      const answer = await vscode.window.showInputBox({
+        title: `${name || symbol} · ${label}`,
+        prompt: '留空表示不设置。仅在有效交易时段、收到新鲜行情时提醒。',
+        value: value === undefined ? '' : String(value),
+        placeHolder: '留空表示不设置',
+        validateInput: (text) => {
+          if (!text.trim()) return undefined;
+          const number = Number(text.trim());
+          return Number.isFinite(number) && validator(number) ? undefined : '请输入大于 0 的有效数值。';
+        }
+      });
+      if (answer === undefined) return cancelled;
+      if (!answer.trim()) return undefined;
+      return Number(answer.trim());
+    };
+    const upper = await ask(`到价上限（${decimals} 位小数）`, current.upper, (value) => value > 0);
+    if (upper === cancelled) return;
+    const lower = await ask(`到价下限（${decimals} 位小数）`, current.lower, (value) => value > 0);
+    if (lower === cancelled) return;
+    const rise = await ask('日涨幅达到（百分点）', current.rise, (value) => value > 0 && value <= 1000);
+    if (rise === cancelled) return;
+    const fall = await ask('日跌幅达到（百分点）', current.fall, (value) => value > 0 && value <= 1000);
+    if (fall === cancelled) return;
+    if (this.disposed || this.hidden) return;
+    if (upper !== undefined && lower !== undefined && upper <= lower) {
+      void vscode.window.showErrorMessage('到价上限必须高于到价下限。');
+      return;
+    }
+    const next: PriceAlertRule = {};
+    if (upper !== undefined) next.upper = upper;
+    if (lower !== undefined) next.lower = lower;
+    if (rise !== undefined) next.rise = rise;
+    if (fall !== undefined) next.fall = fall;
+    if (Object.keys(next).length) this.rules[symbol] = next;
+    else delete this.rules[symbol];
+    this.resetPriceSent(symbol);
+    await Promise.all([this.saveRules(), this.saveSent()]);
+    void vscode.window.showInformationMessage(
+      Object.keys(next).length ? `已保存 ${name || symbol} 的价格提醒。` : `已清除 ${name || symbol} 的价格提醒。`
+    );
   }
   mode() {
     return vscode.workspace.getConfiguration('aShareTurnover').get('stockAlerts.mode', 'whenVisible');
@@ -173,6 +349,24 @@ class StockAlerts {
       const key = `${q.symbol}:${q.percent > 0 ? 'up' : 'down'}`;
       const threshold = Math.abs(q.percent) > 7 && this.sent[key] !== q.date;
       if (threshold) this.sent[key] = q.date;
+      const rule = this.ruleFor(q.symbol);
+      const priceEvents: string[] = [];
+      const triggerPrice = (name: 'upper' | 'lower' | 'rise' | 'fall', matched: boolean, label: string) => {
+        const key = `${q.symbol}:price-${name}`;
+        if (matched && this.sent[key] !== q.date) {
+          this.sent[key] = q.date;
+          priceEvents.push(label);
+        }
+      };
+      if (rule) {
+        const price = Number.isFinite(q.price) ? q.price : undefined;
+        if (price !== undefined) {
+          triggerPrice('upper', rule.upper !== undefined && price >= rule.upper, `到价达到上限 ${rule.upper}`);
+          triggerPrice('lower', rule.lower !== undefined && price <= rule.lower, `到价达到下限 ${rule.lower}`);
+        }
+        triggerPrice('rise', rule.rise !== undefined && q.percent >= rule.rise, `日涨幅达到 ${rule.rise}%`);
+        triggerPrice('fall', rule.fall !== undefined && q.percent <= -rule.fall, `日跌幅达到 ${rule.fall}%`);
+      }
       let move = this.options.enabled ? this.rapid.observe(q, market, clock, now.getTime(), this.options) : undefined;
       if (move) {
         // 冷却只记上次通知的时间，窗口报价始终只留在内存。
@@ -182,16 +376,14 @@ class StockAlerts {
         if (elapsed >= 0 && elapsed < this.options.cooldownMs) move = undefined;
         else this.sent[rapidKey] = now.getTime();
       }
-      if (!events.length && !threshold && !move) continue;
+      if (!events.length && !priceEvents.length && !threshold && !move) continue;
       const labels = events.map((event) => LIMIT_EVENT_LABELS[event].replace(/（.*）/, ''));
+      labels.push(...priceEvents);
       if (threshold && !events.length) labels.push(q.percent > 0 ? '涨幅超过7%' : '跌幅超过7%');
       if (market === 'a') this.stocks.activity?.record(q, market, (move ? [move.label, ...labels] : labels).join('、'));
       // 同一报价无论命中多少规则，只产生一条通知和一个未读标记。
       if (move) alerts.push(rapidMessage(q, market, move, labels));
-      else if (events.length)
-        alerts.push(
-          `${q.name}（${q.symbol}）${events.map((event) => LIMIT_EVENT_LABELS[event]).join('、')}，现价 ${q.price.toFixed(2)} 元（${q.percent > 0 ? '+' : ''}${q.percent.toFixed(2)}%）`
-        );
+      else if (events.length || priceEvents.length) alerts.push(priceAlertMessage(q, market, labels));
       else if (threshold)
         alerts.push(`${q.name}（${q.symbol}）${q.percent > 0 ? '上涨' : '下跌'} ${Math.abs(q.percent).toFixed(2)}%`);
     }
@@ -202,11 +394,7 @@ class StockAlerts {
       ...this.stocks.overseas.symbols.us
     ]);
     this.sent = Object.fromEntries(Object.entries(this.sent).filter(([key]) => active.has(key.split(':')[0])));
-    const saved = { ...this.sent };
-    this.write = this.write
-      .catch(() => {})
-      .then(() => this.context.globalState.update(KEY, saved))
-      .catch(() => {});
+    this.saveSent();
     const text = `自选股波动提醒：${alerts.slice(0, 5).join('；')}${alerts.length > 5 ? `；另有 ${alerts.length - 5} 只自选触发提醒` : ''}。`;
     void Promise.resolve(vscode.window.showWarningMessage(text)).catch(() => {});
   }

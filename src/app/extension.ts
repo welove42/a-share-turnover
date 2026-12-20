@@ -21,6 +21,7 @@ import { AiAnalysisController } from '../features/ai/controller';
 import { DataSync } from '../core/storage/sync';
 import { getKlineFeed } from '../features/charts/kline-feed';
 import { InterestStore } from '../features/ai/interests';
+import { AssetLedgerController } from '../features/assets/controller';
 
 async function activate(context) {
   const klines = getKlineFeed();
@@ -47,6 +48,7 @@ async function activate(context) {
   });
   const globals = new GlobalIndicesController(context, { log: (message) => controller.log(message) });
   const funds = new FundsController(context, { log: (message) => controller.log(message) });
+  const assets = new AssetLedgerController(context, { stocks, funds });
   const commodities = new CommoditiesController(context, { log: (message) => controller.log(message) });
   const futures = new FuturesController(context, { log: (message) => controller.log(message) });
   const sectors = new SectorsController(context);
@@ -164,6 +166,7 @@ async function activate(context) {
     settings,
     alerts,
     ai,
+    assets,
     bind('welove42.aShareTurnover.ai.open', (element) => ai.open(element)),
     bind('welove42.aShareTurnover.ai.market', () => ai.open('market')),
     bind('welove42.aShareTurnover.ai.attribution', (snapshot) => ai.openAttribution(snapshot)),
@@ -199,12 +202,24 @@ async function activate(context) {
     bind('welove42.aShareTurnover.chart.refresh', () => charts.refreshActive()),
     bind('welove42.aShareTurnover.chart.openInBrowser', () => charts.openActiveExternal()),
     bind('welove42.aShareTurnover.stocks.add', (input) => stocks.add(input)),
+    bind('welove42.aShareTurnover.stocks.locate', () => stocks.locateWatchlist()),
+    bind('welove42.aShareTurnover.assets.open', () => assets.show()),
+    bind('welove42.aShareTurnover.assets.addTransaction', () => assets.addTransaction()),
+    bind('welove42.aShareTurnover.assets.editTransaction', () => assets.editTransaction()),
+    bind('welove42.aShareTurnover.assets.removeTransaction', () => assets.removeTransaction()),
+    bind('welove42.aShareTurnover.assets.history', () => assets.showHistory()),
+    bind('welove42.aShareTurnover.assets.import', () => assets.importJSON()),
+    bind('welove42.aShareTurnover.assets.export', () => assets.exportJSON()),
+    bind('welove42.aShareTurnover.stocks.showHoldings', () => stocks.showHoldings()),
+    bind('welove42.aShareTurnover.stocks.editHolding', (element) => stocks.editHolding(element)),
+    bind('welove42.aShareTurnover.stocks.clearHolding', (element) => stocks.clearHolding(element)),
     bind('welove42.aShareTurnover.stockGroups.create', (element) => stocks.groupCommand('create', element)),
     bind('welove42.aShareTurnover.stockGroups.rename', (element) => stocks.groupCommand('rename', element)),
     bind('welove42.aShareTurnover.stockGroups.remove', (element) => stocks.groupCommand('remove', element)),
     bind('welove42.aShareTurnover.stockGroups.move', (element) => stocks.groupCommand('move', element)),
     bind('welove42.aShareTurnover.stockGroups.add', (element) => stocks.groupCommand('add', element)),
     bind('welove42.aShareTurnover.stocks.remove', (element) => stocks.remove(element)),
+    bind('welove42.aShareTurnover.stocks.configureAlerts', (element) => alerts.configure(element)),
     bind('welove42.aShareTurnover.stocks.refresh', () =>
       Promise.all([stocks.refresh(true), stocks.overseas.refreshAll(true)])
     ),

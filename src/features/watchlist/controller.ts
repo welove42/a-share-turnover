@@ -31,6 +31,7 @@ import { normalizeOverseas } from './overseas/symbols';
 import { StockActivity } from './activity';
 import { StockListInsights } from './insights';
 import { WatchlistHistoryProvider } from './insights-data';
+import { StockHoldings, holdingMetrics, signedMoney, percent as holdingPercent } from './holdings';
 interface StockPick extends vscode.QuickPickItem {
   market?: string;
   symbols?: string[];
@@ -119,6 +120,7 @@ class WatchlistController {
   private rotation = { key: '', interval: 0, symbol: '', nextAt: 0, lastAt: 0, manual: false };
   readonly activity: StockActivity;
   readonly insights: StockListInsights;
+  readonly holdings: StockHoldings;
 
   constructor(
     context,
@@ -187,6 +189,7 @@ class WatchlistController {
     this.overseas = new OverseasWatchlist(this);
     this.activity = new StockActivity(this);
     this.insights = new StockListInsights(this, insightsProvider);
+    this.holdings = new StockHoldings(context.globalState);
     this.phaseKey = '';
     this.listener = vscode.workspace.onDidChangeConfiguration((event) => {
       if (this.writingSettings) return;
@@ -343,7 +346,13 @@ class WatchlistController {
   stale(symbol) {
     const q = this.quotes.get(symbol),
       clock = this.clock();
-    if (!q || this.cached.has(symbol) || this.errors.has(symbol) || q.date !== clock.date || !validQuoteClock(q.timestamp))
+    if (
+      !q ||
+      this.cached.has(symbol) ||
+      this.errors.has(symbol) ||
+      q.date !== clock.date ||
+      !validQuoteClock(q.timestamp)
+    )
       return true;
     if (this.pendingQuote(symbol, clock)) return true;
     return (
@@ -568,7 +577,9 @@ class WatchlistController {
     }
     const q = this.quotes.get(element.symbol),
       pending = this.pendingDisplay(element.symbol),
-      stale = !!pending || this.stale(element.symbol);
+      stale = !!pending || this.stale(element.symbol),
+      holding = this.holdings.get(element.symbol),
+      metrics = holding && q ? holdingMetrics(holding, q) : null;
     const label = pending
       ? `${pending.percent.padStart(7)}   ${pending.price.padStart(8)}   [${pending.name}]`
       : q
@@ -582,7 +593,12 @@ class WatchlistController {
       title: '查看详细行情图表',
       arguments: [element.symbol]
     };
-    item.description = pending
+    const holdingDescription = holding
+      ? metrics
+        ? `持仓 ${signedMoney(metrics.profitLoss)} (${holdingPercent(metrics.returnPct)})`
+        : `持仓 ${holding.shares} 股`
+      : '';
+    const quoteDescription = pending
       ? pending.label
       : this.errors.has(element.symbol)
         ? '获取失败'
@@ -591,6 +607,7 @@ class WatchlistController {
             ? q.date.slice(5)
             : '缓存'
           : '';
+    item.description = [quoteDescription, holdingDescription].filter(Boolean).join(' · ');
     item.iconPath = pending
       ? trendIcon(this.context.extensionUri, 0, this.config.colors)
       : this.errors.has(element.symbol)
@@ -625,6 +642,8 @@ class WatchlistController {
   }
   private tooltip(symbol, pending: ReturnType<WatchlistController['pendingDisplay']>) {
     const q = this.quotes.get(symbol),
+      holding = this.holdings.get(symbol),
+      metrics = holding && q ? holdingMetrics(holding, q) : null,
       tip = new vscode.MarkdownString();
     tip.isTrusted = false;
     tip.supportHtml = false;
@@ -640,6 +659,15 @@ class WatchlistController {
       tip.appendText(this.cached.has(symbol) ? '\n最近交易日收盘行情，来自缓存。' : '\n最近交易日收盘行情。');
     else if (!pending && this.statusStale(symbol, false))
       tip.appendText('\n当前为缓存、非当日行情或行情未更新，请核对行情时间。');
+    if (holding) {
+      tip.appendText(`\n持仓：${holding.shares} 股，单位成本：${holding.cost.toFixed(3)}`);
+      if (metrics)
+        tip.appendText(
+          `\n持仓市值：${metrics.marketValue.toFixed(2)}　浮动盈亏：${signedMoney(metrics.profitLoss)}（${holdingPercent(metrics.returnPct)}）` +
+            (metrics.dayProfitLoss === null ? '' : `\n今日参考盈亏：${signedMoney(metrics.dayProfitLoss)}`)
+        );
+      else tip.appendText('\n持仓盈亏：等待有效报价');
+    }
     if (this.errors.has(symbol)) tip.appendText('\n' + this.errors.get(symbol));
     if (this.config.groups.length && this.config.symbols.includes(symbol))
       tip.appendText('\n分组：' + this.grouping.bucket(this.grouping.idFor(symbol))?.name);
@@ -1144,6 +1172,85 @@ class WatchlistController {
       )
     );
   }
+  /** 设置当前 A 股的股数和单位成本。持仓不会随移出自选而删除。 */
+  async editHolding(element) {
+    if (this.disposed || this.hidden) return;
+    let symbol = typeof element === 'string' ? normalizeSymbol(element) : element?.symbol;
+    if (!symbol) {
+      const selected = await privateUI.showQuickPick(
+        this.config.symbols.map((s) => ({
+          label: this.quotes.get(s)?.name || s,
+          description: `${s}${this.holdings.get(s) ? ' · 已设置持仓' : ''}`,
+          symbol: s
+        })),
+        { title: '选择要设置持仓的 A 股' }
+      );
+      symbol = selected?.symbol;
+    }
+    if (!symbol || !this.config.symbols.includes(symbol)) return;
+    const current = this.holdings.get(symbol),
+      name = this.quotes.get(symbol)?.name || symbol,
+      sharesText = await privateUI.showInputBox({
+        title: `设置 ${name} 持仓股数`,
+        value: current ? String(current.shares) : '',
+        prompt: '输入实际持有股数，例如 1000。取消不会修改。',
+        validateInput: (value) => {
+          const number = Number(value.trim());
+          return Number.isFinite(number) && number > 0 ? undefined : '请输入大于 0 的数字';
+        }
+      });
+    if (sharesText === undefined || this.disposed || this.hidden) return;
+    const costText = await privateUI.showInputBox({
+      title: `设置 ${name} 单位成本`,
+      value: current ? String(current.cost) : '',
+      prompt: '输入每股平均成本，单位与行情一致。取消不会修改。',
+      validateInput: (value) => {
+        const number = Number(value.trim());
+        return Number.isFinite(number) && number > 0 ? undefined : '请输入大于 0 的数字';
+      }
+    });
+    if (costText === undefined || this.disposed || this.hidden) return;
+    const shares = Number(sharesText.trim()),
+      cost = Number(costText.trim());
+    if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(cost) || cost <= 0) return;
+    try {
+      await this.holdings.set(symbol, { shares, cost });
+      this.publish(true);
+    } catch (error) {
+      void privateUI.showErrorMessage(error.message || '持仓保存失败');
+    }
+  }
+  async clearHolding(element) {
+    if (this.disposed || this.hidden) return;
+    const symbol = typeof element === 'string' ? normalizeSymbol(element) : element?.symbol;
+    if (!symbol || !this.holdings.get(symbol)) return;
+    await this.holdings.set(symbol, null);
+    this.publish(true);
+  }
+  async showHoldings() {
+    if (this.disposed || this.hidden) return;
+    const entries = this.config.symbols
+      .map((symbol) => {
+        const holding = this.holdings.get(symbol),
+          quote = this.quotes.get(symbol),
+          metrics = holding && quote ? holdingMetrics(holding, quote) : null;
+        if (!holding) return null;
+        return {
+          label: this.quotes.get(symbol)?.name || symbol,
+          description: metrics
+            ? `${symbol} · 浮盈亏 ${signedMoney(metrics.profitLoss)} (${holdingPercent(metrics.returnPct)})`
+            : `${symbol} · ${holding.shares} 股，等待有效报价`,
+          symbol
+        };
+      })
+      .filter((entry): entry is { label: string; description: string; symbol: string } => entry !== null);
+    if (!entries.length) {
+      void vscode.window.showInformationMessage('尚未设置股票持仓。右键 A 股自选可设置股数和单位成本。');
+      return;
+    }
+    const selected = await privateUI.showQuickPick(entries, { title: '我的 A 股持仓' });
+    if (selected?.symbol) await this.editHolding(selected.symbol);
+  }
   async selectStatus(element) {
     let symbol = typeof element === 'string' ? normalizeSymbol(element) : element?.symbol;
     if (!symbol) {
@@ -1167,6 +1274,80 @@ class WatchlistController {
       return privateUI.showErrorMessage('请先将该代码加入自选股');
     await this.updateSetting('stocks.statusBarSymbol', symbol);
     if (this.config.selected === symbol && this.showRotationSelection(symbol)) this.publish(false);
+  }
+  /** Search every market locally and jump to the selected item. */
+  async locateWatchlist() {
+    if (this.disposed || this.hidden) return;
+    const entries: Array<vscode.QuickPickItem & { symbol: string; market: 'a' | 'hk' | 'us'; element: any }> = [];
+    for (const symbol of this.config.symbols) {
+      const quote = this.quotes.get(symbol);
+      entries.push({
+        label: quote?.name || symbol,
+        description: `A股 · ${symbol}`,
+        detail: `${quote?.priceText || '—'}  ${percentText(quote?.percent ?? null)}`,
+        symbol,
+        market: 'a',
+        element: this.element(symbol)
+      });
+    }
+    for (const market of ['hk', 'us'] as const) {
+      for (const symbol of this.overseas.symbols[market]) {
+        const display = this.overseas.displayInfo(symbol),
+          quote = display.quote,
+          name = quote?.name || this.overseas.quotes.get(symbol)?.name || symbol;
+        entries.push({
+          label: name,
+          description: `${market === 'hk' ? '港股' : '美股'} · ${symbol}`,
+          detail: `${quote?.priceText || '—'}  ${percentText(quote?.percent ?? null)}`,
+          symbol,
+          market,
+          element: this.overseas.element(symbol)
+        });
+      }
+    }
+    if (!entries.length) {
+      void vscode.window.showInformationMessage('还没有自选股，请先添加。');
+      return;
+    }
+    const picker = vscode.window.createQuickPick<(typeof entries)[number]>();
+    picker.title = '自选快速定位';
+    picker.placeholder = '输入名称、拼音或代码，跨 A 股 / 港股 / 美股搜索';
+    picker.matchOnDescription = true;
+    picker.matchOnDetail = true;
+    picker.items = entries;
+    return new Promise<void>((resolve) => {
+      const listeners = [
+        picker.onDidAccept(async () => {
+          const item = picker.selectedItems[0];
+          if (!item) return;
+          picker.hide();
+          const action = await privateUI.showQuickPick(
+            [
+              { label: '在侧栏定位', action: 'reveal' },
+              { label: '打开行情图表', action: 'chart' }
+            ],
+            { title: `${item.label}（${item.symbol}）` }
+          );
+          if (!action) return;
+          if (action.action === 'chart') {
+            await vscode.commands.executeCommand('welove42.aShareTurnover.stocks.openChart', item.symbol);
+            return;
+          }
+          try {
+            await this.tree.reveal(item.element, { select: true, focus: true, expand: true });
+          } catch (error) {
+            this.log(`自选快速定位失败：${error.message || error}`);
+            await this.tree.reveal(item.element, { select: true, focus: true });
+          }
+        }),
+        picker.onDidHide(() => {
+          for (const listener of listeners) listener.dispose();
+          picker.dispose();
+          resolve();
+        })
+      ];
+      picker.show();
+    });
   }
   async sort() {
     const chosen = await privateUI.showQuickPick(

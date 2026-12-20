@@ -552,6 +552,27 @@ class FundsController {
     this.holdingWrite = write;
     return write;
   }
+  /** Apply a ledger position even when the fund is hidden or no longer watched. */
+  syncHoldingFromLedger(code, position) {
+    const next = position === null ? null : holdingPosition(position);
+    const write = this.holdingWrite
+      .catch(() => {})
+      .then(async () => {
+        if (this.disposed) return;
+        await this.positionSync.reconcile();
+        if (this.disposed) return;
+        const holdings = this.readHoldings();
+        if (next === null) delete holdings[code];
+        else holdings[code] = next;
+        await this.context.globalState.update('fundHoldings', holdings);
+        this.holdings = holdings;
+        await this.positionSync.reconcile();
+        this.holdings = this.readHoldings();
+        this.publish();
+      });
+    this.holdingWrite = write;
+    return write;
+  }
   private readHoldings() {
     return readPositions(this.context.globalState.get('fundHoldings', {}));
   }
