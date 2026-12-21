@@ -199,6 +199,29 @@ test('按报价时间含60秒端点，超过一秒即移除旧低点，忽略重
   }
 });
 
+test('个股价格和涨跌幅提醒按规则触发并按交易日去重', async () => {
+  const s = setup('always');
+  try {
+    // The command UI stores this shape in globalState. Injecting it here keeps the
+    // test focused on the monitoring path and avoids coupling to QuickPick details.
+    s.c.rules = { sh600105: { upper: 10.5, lower: 9, rise: 5, fall: 6 } };
+    pushLimit(s, 10.6);
+    assert.equal(s.notices.length, 1);
+    assert.match(s.notices[0], /到价达到上限 10\.5/);
+    assert.match(s.notices[0], /日涨幅达到 5%/);
+    pushLimit(s, 10.7, 10);
+    assert.equal(s.notices.length, 1);
+    // A fresh quote on the next trading date is eligible again.
+    s.setNow('2026-11-05T10:30:00+08:00');
+    s.c.check([{ ...limitQuote(9, 0), date: '2026-11-05', timestamp: '20261105103000' }], 'a');
+    assert.equal(s.notices.length, 2);
+    assert.match(s.notices[1], /到价达到下限 9/);
+    assert.match(s.notices[1], /日跌幅达到 6%/);
+  } finally {
+    s.c.dispose();
+  }
+});
+
 test('冷却按股票及方向隔离，冷却中越线不补发，再次回落后可发新一轮', async () => {
   const s = setup();
   try {

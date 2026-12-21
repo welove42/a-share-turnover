@@ -159,6 +159,11 @@
         "icon": "$(trash)"
       },
       {
+        "command": "welove42.aShareTurnover.stocks.configureAlerts",
+        "title": "自选股：设置价格提醒",
+        "icon": "$(bell)"
+      },
+      {
         "command": "welove42.aShareTurnover.stocks.refresh",
         "title": "A股自选股：立即刷新",
         "icon": "$(refresh)"
@@ -421,6 +426,11 @@
         "command": "welove42.aShareTurnover.futures.open",
         "title": "期货：在浏览器查看详情",
         "icon": "$(link-external)"
+      },
+      {
+        "command": "welove42.aShareTurnover.stocks.locate",
+        "title": "自选股：快速定位",
+        "icon": "$(search)"
       }
     ],
     "configuration": {
@@ -440,7 +450,7 @@
           ],
           "default": "whenVisible",
           "scope": "application",
-          "description": "控制自选股异常波动弹窗。日涨跌超过 7% 和 A 股涨跌停、炸板每只股票每类每天最多一次。极速异动按方向分别冷却。一直提醒模式在老板键开启时仍监测，暂停自选行情时停止监测。"
+          "description": "控制自选股异常波动弹窗。日涨跌超过 7%、A 股涨跌停、炸板及自定义价格 / 涨跌幅提醒每只股票每类每天最多一次。极速异动按方向分别冷却。一直提醒模式在老板键开启时仍监测，暂停自选行情时停止监测。"
         },
         "aShareTurnover.stockAlerts.limitEvents": {
           "type": "boolean",
@@ -1202,6 +1212,10 @@
       {
         "command": "welove42.aShareTurnover.toggleHidden",
         "key": "ctrl+shift+;"
+      },
+      {
+        "command": "welove42.aShareTurnover.stocks.locate",
+        "key": "ctrl+alt+w"
       }
     ],
     "viewsContainers": {
@@ -1383,6 +1397,11 @@
           "command": "welove42.aShareTurnover.futures.togglePause",
           "when": "!aShareTurnover.hidden && (view == welove42.aShareTurnover.futures)",
           "group": "navigation@2"
+        },
+        {
+          "command": "welove42.aShareTurnover.stocks.locate",
+          "when": "!aShareTurnover.hidden && view == welove42.aShareTurnover.marketWatch",
+          "group": "navigation@0"
         }
       ],
       "view/item/context": [
@@ -1395,6 +1414,11 @@
           "command": "welove42.aShareTurnover.overseas.remove",
           "when": "view == welove42.aShareTurnover.marketWatch && viewItem == aShareOverseasStock",
           "group": "inline@0"
+        },
+        {
+          "command": "welove42.aShareTurnover.stocks.configureAlerts",
+          "when": "view == welove42.aShareTurnover.marketWatch && viewItem == aShareOverseasStock",
+          "group": "manage@0"
         },
         {
           "command": "welove42.aShareTurnover.overseas.selectStatus",
@@ -1415,6 +1439,11 @@
           "command": "welove42.aShareTurnover.stocks.remove",
           "when": "view == welove42.aShareTurnover.marketWatch && viewItem == aShareStock",
           "group": "inline@2"
+        },
+        {
+          "command": "welove42.aShareTurnover.stocks.configureAlerts",
+          "when": "view == welove42.aShareTurnover.marketWatch && viewItem == aShareStock",
+          "group": "manage@0"
         },
         {
           "command": "welove42.aShareTurnover.stocks.openChart",

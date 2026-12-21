@@ -205,6 +205,8 @@ async function activate(context) {
     bind('welove42.aShareTurnover.stockGroups.move', (element) => stocks.groupCommand('move', element)),
     bind('welove42.aShareTurnover.stockGroups.add', (element) => stocks.groupCommand('add', element)),
     bind('welove42.aShareTurnover.stocks.remove', (element) => stocks.remove(element)),
+    bind('welove42.aShareTurnover.stocks.locate', () => stocks.locateWatchlist()),
+    bind('welove42.aShareTurnover.stocks.configureAlerts', (element) => alerts.configure(element)),
     bind('welove42.aShareTurnover.stocks.refresh', () =>
       Promise.all([stocks.refresh(true), stocks.overseas.refreshAll(true)])
     ),

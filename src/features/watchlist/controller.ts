@@ -1168,6 +1168,64 @@ class WatchlistController {
     await this.updateSetting('stocks.statusBarSymbol', symbol);
     if (this.config.selected === symbol && this.showRotationSelection(symbol)) this.publish(false);
   }
+  /** Search every market locally and jump to the selected item. */
+  async locateWatchlist() {
+    if (this.disposed || this.hidden) return;
+    const entries: Array<vscode.QuickPickItem & { symbol: string; market: 'a' | 'hk' | 'us'; element: any }> = [];
+    for (const symbol of this.config.symbols) {
+      const quote = this.quotes.get(symbol);
+      entries.push({
+        label: quote?.name || symbol,
+        description: `A股 · ${symbol}`,
+        detail: `${quote?.priceText || '—'}  ${percentText(quote?.percent ?? null)}`,
+        symbol,
+        market: 'a',
+        element: this.element(symbol)
+      });
+    }
+    for (const market of ['hk', 'us'] as const) {
+      for (const symbol of this.overseas.symbols[market]) {
+        const display = this.overseas.displayInfo(symbol),
+          quote = display.quote,
+          name = quote?.name || this.overseas.quotes.get(symbol)?.name || symbol;
+        entries.push({
+          label: name,
+          description: `${market === 'hk' ? '港股' : '美股'} · ${symbol}`,
+          detail: `${quote?.priceText || '—'}  ${percentText(quote?.percent ?? null)}`,
+          symbol,
+          market,
+          element: this.overseas.element(symbol)
+        });
+      }
+    }
+    if (!entries.length) {
+      void vscode.window.showInformationMessage('还没有自选股，请先添加。');
+      return;
+    }
+    const item = await privateUI.showQuickPick(entries, {
+      title: '自选快速定位',
+      placeHolder: '按名称或代码搜索 A 股、港股和美股自选',
+      matchOnDescription: true
+    });
+    if (!item || this.disposed || this.hidden) return;
+    const action = await privateUI.showQuickPick(
+      [
+        { label: '在侧栏定位', action: 'reveal' },
+        { label: '打开行情图表', action: 'chart' }
+      ],
+      { title: item.label + '（' + item.symbol + '）' }
+    );
+    if (!action || this.disposed || this.hidden) return;
+    if (action.action === 'chart') {
+      await vscode.commands.executeCommand('welove42.aShareTurnover.stocks.openChart', item.symbol);
+      return;
+    }
+    try {
+      await this.tree.reveal(item.element, { select: true, focus: true, expand: true });
+    } catch {
+      void privateUI.showErrorMessage('无法定位该自选，请确认它仍在自选列表中。');
+    }
+  }
   async sort() {
     const chosen = await privateUI.showQuickPick(
       [
