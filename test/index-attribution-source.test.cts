@@ -193,7 +193,7 @@ test('权重超时只重试权重，采用官方目录的同一文件版本号�
   assert.equal(files[2], files[1] + '?20261201095555');
 });
 
-test('首次缺权重只显示指数与失败项，目录地址不可信时回原地址，下次只补缺表', async (t) => {
+test('首次缺权重且备用数据不可用时保留指数，目录地址不可信时回原地址，下次只补缺表', async (t) => {
   const f = fixtures(t, 3);
   const files = [],
     batches = [];
@@ -205,12 +205,13 @@ test('首次缺权重只显示指数与失败项，目录地址不可信时回�
   const json = async (url) => {
     if (new URL(url).hostname === 'www.csindex.com.cn')
       return { data: { 样本权重: [{ filePath: 'https://example.org/000001closeweight.xls?20261201093000' }] } };
+    if (!new URL(url).searchParams.has('secids')) throw new Error('备用数据请求超时');
     batches.push(requested(new URL(url)));
     return freshQuotes(now)(url);
   };
   const provider = new IndexAttributionProvider(bytes, json, () => now, savedIndex());
   const signal = new AbortController().signal;
-  await assert.rejects(provider.load(idx, signal), /上证指数 101\.00.*2026-12-01 10:00:00.*收盘权重表下载超时/);
+  await assert.rejects(provider.load(idx, signal), /上证指数 101\.00.*2026-12-01 10:00:00.*收盘权重表下载超时.*备用估算失败/);
   assert.deepEqual(batches, [['000001']]);
   assert.equal(files[1], files[2]);
   assert.equal((await provider.load(idx, signal)).coverageCount, 3);

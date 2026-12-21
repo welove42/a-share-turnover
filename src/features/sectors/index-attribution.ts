@@ -8,6 +8,8 @@ import type {
 import { shanghaiClock, session } from '../turnover/market';
 import { StockProvider } from '../watchlist/quotes';
 import { CsiReferenceProvider, NAMES, type IndexReference, type SupportedIndex } from './attribution-reference';
+import { SseAttributionSource } from './sse-attribution';
+import { withSectorDeadline } from './request';
 export { parseCsiTable, joinCsiReference } from './attribution-reference';
 
 const QUOTE_HOSTS = ['push2.eastmoney.com', '82.push2.eastmoney.com'];
@@ -82,7 +84,8 @@ export function calculateIndexAttribution(
   const benchmark = quotes.get(index);
   if (!benchmark) throw new Error('未取得指数现价、昨收与行情时间');
   const tradeDate = shanghaiClock(new Date(benchmark.timestamp)).date;
-  if (reference.membershipDate > tradeDate) throw new Error('指数行情日期早于成分名单，请等待同一交易日行情');
+  if (reference.membershipDate && reference.membershipDate > tradeDate)
+    throw new Error('指数行情日期早于成分名单，请等待同一交易日行情');
   const sectors = new Map<string, AttributionGroup>(),
     themes = new Map<string, AttributionGroup>();
   const missingConceptSymbols: string[] = [];
@@ -106,6 +109,10 @@ export function calculateIndexAttribution(
   const indexPoints = benchmark.price - benchmark.previousClose;
   const sort = (groups: Map<string, AttributionGroup>) => [...groups.values()].sort((a, b) => b.points - a.points);
   const excluded = reference.excludedBCount ? `；${reference.excludedBCount}只B股缺少指数换汇基准，已排除` : '';
+  const byShares = reference.basis === 'sseShares';
+  const basis = byShares
+    ? `采用东方财富当前上证成分名单（未提供生效日），按 ${reference.weightDate} 上交所 A 股发行股本与行情昨收计算相对权重。覆盖率仅指 A 股样本，排除 ${reference.excludedBCount} 只 B 股。`
+    : `成分名单截至 ${reference.membershipDate}，覆盖比例按 ${reference.weightDate} 的参考权重计算${excluded}。公开权重舍入为零的成分未计入。`;
   return {
     index,
     indexName: NAMES[index],
@@ -117,7 +124,10 @@ export function calculateIndexAttribution(
     indexPoints,
     indexPercent: (100 * indexPoints) / benchmark.previousClose,
     weightDate: reference.weightDate,
-    weightSource: '中证指数公开收盘权重',
+    weightSource: byShares ? '备用估算 · 上交所 A 股发行股本 × 昨收' : '中证指数公开收盘权重',
+    ...(byShares
+      ? { referenceWarning: '中证参考表暂不可用，当前按沪市 A 股发行股本和昨收估算板块贡献，未使用官方收盘权重。' }
+      : {}),
     quoteSource: benchmark.tencent ? '东方财富成分行情、腾讯指数行情' : '东方财富',
     estimated: true,
     coverageWeightPercent,
@@ -130,7 +140,7 @@ export function calculateIndexAttribution(
     groups: sort(sectors),
     concepts: sort(themes),
     availablePeriods: { day: true, '5m': false, '30m': false },
-    note: `成分名单截至 ${reference.membershipDate}，覆盖比例按 ${reference.weightDate} 的参考权重计算${excluded}。公开权重舍入为零、无成交、跨日或有效行情与指数相差超过两分钟的成分未计入。调样、权重变动、除权除息及未覆盖成分会影响差额。行业及概念采用东方财富分类，缺少行业的成分归入“未分类”。概念可能重叠，各项不可相加。`
+    note: `${basis}无成交、跨日或有效行情与指数相差超过两分钟的成分未计入。调样、权重变动、除权除息及未覆盖成分会影响差额。行业及概念采用东方财富分类，缺少行业的成分归入“未分类”。概念可能重叠，各项不可相加。`
   };
 }
 
@@ -160,6 +170,8 @@ function timelyBenchmark(timestamp: number, now: number, closedDates: string[]):
 
 export class IndexAttributionProvider {
   private readonly references: CsiReferenceProvider;
+  private readonly sse: SseAttributionSource;
+  private sseFallbackAt = -Infinity;
   private preferredHost = QUOTE_HOSTS[0];
   private readonly retryAt = new Map<string, number>();
   private readonly tags = new Map<string, { date: string; concepts: string[] }>();
@@ -171,6 +183,7 @@ export class IndexAttributionProvider {
     private readonly budgetMs = 24_000
   ) {
     this.references = new CsiReferenceProvider(bytes, json, now);
+    this.sse = new SseAttributionSource(json);
   }
 
   attach(storage: Parameters<CsiReferenceProvider['attach']>[0]) {
@@ -317,29 +330,74 @@ export class IndexAttributionProvider {
     return [...found.values(), ...stocks];
   }
 
+  private async estimateShanghai(benchmark: Quote, signal: AbortSignal, closedDates: string[]) {
+    const { reference, rows } = await this.sse.load(benchmark.timestamp, this.now(), closedDates, signal);
+    const parsed = parseAttributionQuotes(
+      { rc: 0, data: { diff: rows } },
+      new Set(reference.weights.keys()),
+      this.now()
+    );
+    const quotes = new Map([[benchmark.symbol, benchmark]]);
+    for (const q of parsed) {
+      const tags = this.tags.get(q.symbol);
+      if (!q.concepts && tags?.date === shanghaiClock(new Date(q.timestamp)).date) q.concepts = tags.concepts;
+      quotes.set(q.symbol, q);
+    }
+    const snapshot = calculateIndexAttribution('sh000001', reference, quotes);
+    if ((snapshot.coverageWeightPercent ?? 0) < 95 || snapshot.coverageCount < reference.weights.size * 0.95)
+      throw new Error('同一时段有效报价覆盖不足 95%');
+    if (snapshot.groups.every((g) => g.name === '未分类')) throw new Error('东方财富未提供行业分类');
+    return snapshot;
+  }
+
   async load(index: AttributionIndex, signal: AbortSignal, closedDates: string[] = []): Promise<AttributionSnapshot> {
     if (index !== 'sh000001' && index !== 'sh000300')
       throw new Error('国证公开数据仅提供前十大权重，无法计算全指数行业贡献');
     signal.throwIfAborted();
     const budget = AbortSignal.timeout(this.budgetMs);
     const active = AbortSignal.any([signal, budget]);
-    let reference: IndexReference;
-    try {
-      reference = await this.references.load(index, active);
-    } catch (error) {
+    const sinceFallback = this.now() - this.sseFallbackAt;
+    const cooling = index === 'sh000001' && sinceFallback >= 0 && sinceFallback < 5 * 60_000;
+    const reference = cooling
+      ? new Error('中证参考表暂不可用。')
+      : await this.references
+          .load(index, active)
+          .catch((error) => (error instanceof Error ? error : new Error('中证参考表暂不可用。')));
+    if (reference instanceof Error) {
       active.throwIfAborted();
-      // 无法归因时只补查指数，不把单独的指数报价写入归因历史或覆盖上次有效结果。
       const [quote] = await this.batch([index], active, { index, closedDates }).catch(() => []);
       active.throwIfAborted();
-      if (!quote) throw error;
+      if (!quote) throw reference;
+      let message = reference.message;
+      if (index === 'sh000001') {
+        try {
+          const snapshot = await withSectorDeadline(
+            active,
+            8000,
+            (s) => this.estimateShanghai(quote, s, closedDates),
+            '备用数据请求超时'
+          );
+          active.throwIfAborted();
+          if (!cooling) this.sseFallbackAt = this.now();
+          return snapshot;
+        } catch (fallbackError) {
+          active.throwIfAborted();
+          this.sseFallbackAt = -Infinity;
+          const reason = fallbackError?.message || '';
+          message +=
+            ' 备用估算失败，' +
+            (/^(上交所|东方财富|指数报价|同一时段|备用数据|没有与指数)/.test(reason)
+              ? reason
+              : '上交所股本或东方财富行情暂不可用。');
+        }
+      }
       const { date, time } = shanghaiClock(new Date(quote.timestamp));
       const percent = 100 * (quote.price / quote.previousClose - 1);
       const move = (percent > 0 ? '+' : '') + percent.toFixed(2) + '%';
-      throw new Error(
-        `${NAMES[index]} ${quote.price.toFixed(2)}（${move}，${date} ${time} 北京时间）。${error.message}`
-      );
+      throw new Error(`${NAMES[index]} ${quote.price.toFixed(2)}（${move}，${date} ${time} 北京时间）。${message}`);
     }
     active.throwIfAborted();
+    if (index === 'sh000001') this.sseFallbackAt = -Infinity;
     const symbols = [index, ...reference.weights.keys()];
     // 首批同时校验指数和行情源；行情源均失败时，无需继续请求全市场。
     const first = await this.batch(symbols.slice(0, BATCH_SIZE), active, { index, closedDates });

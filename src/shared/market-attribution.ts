@@ -44,5 +44,6 @@ export interface AttributionSnapshot {
   concepts: AttributionGroup[];
   availablePeriods: Record<AttributionPeriod, boolean>;
   freshnessWarning?: string;
+  referenceWarning?: string;
   note: string;
 }

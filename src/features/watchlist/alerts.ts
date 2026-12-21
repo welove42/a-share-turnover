@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as privateUI from '../../core/ui/privacy';
 import type { StockQuote } from '../../shared/types';
 import { stockSession, timeToMinute } from '../turnover/market';
 import { localClock, parseOverseasQuotes } from './overseas/controller';
@@ -154,17 +155,24 @@ class StockAlerts {
     this.abort?.abort();
     this.last = -Infinity;
   }
-  private saveRules() {
-    const snapshot = Object.fromEntries(
-      Object.entries(this.rules).filter(([symbol]) =>
-        (['a', 'hk', 'us'] as const).some((market) => this.membership[market].includes(symbol))
-      )
-    );
-    this.rulesWrite = this.rulesWrite
+  private async saveRule(symbol: string, next: PriceAlertRule) {
+    const write = this.rulesWrite
       .catch(() => {})
-      .then(() => this.context.globalState.update(PRICE_KEY, snapshot))
-      .catch(() => {});
-    return this.rulesWrite;
+      .then(async () => {
+        const snapshot = { ...this.rules };
+        if (Object.keys(next).length) snapshot[symbol] = next;
+        else delete snapshot[symbol];
+        await this.context.globalState.update(PRICE_KEY, snapshot);
+        this.rules = snapshot;
+      });
+    this.rulesWrite = write;
+    try {
+      await write;
+      return !this.disposed && !this.hidden;
+    } catch {
+      void privateUI.showErrorMessage('价格提醒保存失败，原规则已保留。');
+      return false;
+    }
   }
   private ruleFor(symbol: string): PriceAlertRule | undefined {
     return this.rules[symbol];
@@ -177,16 +185,14 @@ class StockAlerts {
       .catch(() => {});
     return this.write;
   }
-  private resetPriceSent(symbol: string) {
-    for (const key of Object.keys(this.sent)) if (key.startsWith(`${symbol}:price-`)) delete this.sent[key];
-  }
   /** Configure thresholds for one stock from the tree context menu or command palette. */
   async configure(element?: { symbol?: string; kind?: string; market?: Market } | string) {
     if (this.disposed || this.hidden) return;
     let symbol = typeof element === 'string' ? element : element?.symbol;
     let market: Market | undefined = typeof element === 'object' ? element?.market : undefined;
     if (!market && typeof element === 'object' && element?.kind === 'stock') market = 'a';
-    if (!market && symbol) market = symbol.toLowerCase().startsWith('hk') ? 'hk' : symbol.toLowerCase().startsWith('us') ? 'us' : 'a';
+    if (!market && symbol)
+      market = symbol.toLowerCase().startsWith('hk') ? 'hk' : symbol.toLowerCase().startsWith('us') ? 'us' : 'a';
     const entries: Array<{ label: string; description: string; symbol: string; market: Market }> = [];
     if (!symbol) {
       for (const current of this.membership.a)
@@ -214,9 +220,10 @@ class StockAlerts {
         void vscode.window.showInformationMessage('还没有自选股，请先添加后再设置价格提醒。');
         return;
       }
-      const selected = await vscode.window.showQuickPick(entries, {
+      const selected = await privateUI.showQuickPick(entries, {
         title: '选择要设置提醒的自选股',
-        placeHolder: '输入名称或代码搜索'
+        placeHolder: '输入名称或代码搜索',
+        matchOnDescription: true
       });
       if (!selected) return;
       ({ symbol, market } = selected);
@@ -224,7 +231,7 @@ class StockAlerts {
     if (!symbol || !market || !this.membership[market].includes(symbol)) return;
     const name = market === 'a' ? this.stocks.quotes.get(symbol)?.name : this.stocks.overseas.quotes.get(symbol)?.name;
     const current = this.rules[symbol] || {};
-    const action = await vscode.window.showQuickPick(
+    const action = await privateUI.showQuickPick(
       [
         { label: '设置 / 修改提醒', action: 'set' },
         { label: '清除这只股票的提醒', action: 'clear' }
@@ -234,17 +241,14 @@ class StockAlerts {
     if (!action) return;
     if (action.action === 'clear') {
       if (this.rules[symbol]) {
-        delete this.rules[symbol];
-        this.resetPriceSent(symbol);
-        await Promise.all([this.saveRules(), this.saveSent()]);
+        if (!(await this.saveRule(symbol, {}))) return;
         void vscode.window.showInformationMessage(`已清除 ${name || symbol} 的价格提醒。`);
       }
       return;
     }
-    const decimals = market === 'a' ? 2 : 3;
     const cancelled = Symbol('cancelled');
     const ask = async (label: string, value: number | undefined, validator: (value: number) => boolean) => {
-      const answer = await vscode.window.showInputBox({
+      const answer = await privateUI.showInputBox({
         title: `${name || symbol} · ${label}`,
         prompt: '留空表示不设置。仅在有效交易时段、收到新鲜行情时提醒。',
         value: value === undefined ? '' : String(value),
@@ -259,9 +263,9 @@ class StockAlerts {
       if (!answer.trim()) return undefined;
       return Number(answer.trim());
     };
-    const upper = await ask(`到价上限（${decimals} 位小数）`, current.upper, (value) => value > 0);
+    const upper = await ask('到价上限', current.upper, (value) => value > 0);
     if (upper === cancelled) return;
-    const lower = await ask(`到价下限（${decimals} 位小数）`, current.lower, (value) => value > 0);
+    const lower = await ask('到价下限', current.lower, (value) => value > 0);
     if (lower === cancelled) return;
     const rise = await ask('日涨幅达到（百分点）', current.rise, (value) => value > 0 && value <= 1000);
     if (rise === cancelled) return;
@@ -269,7 +273,7 @@ class StockAlerts {
     if (fall === cancelled) return;
     if (this.disposed || this.hidden) return;
     if (upper !== undefined && lower !== undefined && upper <= lower) {
-      void vscode.window.showErrorMessage('到价上限必须高于到价下限。');
+      void privateUI.showErrorMessage('到价上限必须高于到价下限。');
       return;
     }
     const next: PriceAlertRule = {};
@@ -277,10 +281,7 @@ class StockAlerts {
     if (lower !== undefined) next.lower = lower;
     if (rise !== undefined) next.rise = rise;
     if (fall !== undefined) next.fall = fall;
-    if (Object.keys(next).length) this.rules[symbol] = next;
-    else delete this.rules[symbol];
-    this.resetPriceSent(symbol);
-    await Promise.all([this.saveRules(), this.saveSent()]);
+    if (!(await this.saveRule(symbol, next))) return;
     void vscode.window.showInformationMessage(
       Object.keys(next).length ? `已保存 ${name || symbol} 的价格提醒。` : `已清除 ${name || symbol} 的价格提醒。`
     );
