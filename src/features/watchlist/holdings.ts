@@ -2,7 +2,7 @@ import type { StockQuote } from '../../shared/types';
 
 /** 股票持仓只保存在 VS Code 的 globalState，不写入 settings 或发送给行情接口。 */
 export const HOLDINGS_KEY = 'stockHoldingsV1';
-export const MAX_HOLDINGS = 100;
+export const MAX_HOLDINGS = 10000;
 
 export interface StockHolding {
   /** 实际持有股数，允许非整数以兼容碎股或模拟仓位。 */
@@ -31,6 +31,7 @@ function validSymbol(value: unknown): value is string {
 export function normalizeHoldings(value: unknown): Record<string, StockHolding> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   const result: Record<string, StockHolding> = {};
+  let count = 0;
   for (const [symbol, raw] of Object.entries(value as Record<string, unknown>)) {
     if (!validSymbol(symbol) || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
     const shares = (raw as any).shares,
@@ -41,7 +42,7 @@ export function normalizeHoldings(value: unknown): Record<string, StockHolding> 
       cost,
       ...(typeof (raw as any).updatedAt === 'string' ? { updatedAt: (raw as any).updatedAt.slice(0, 40) } : {})
     };
-    if (Object.keys(result).length >= MAX_HOLDINGS) break;
+    if (++count >= MAX_HOLDINGS) break;
   }
   return result;
 }
@@ -89,15 +90,29 @@ export class StockHoldings {
     return Object.entries(this.values).map(([symbol, item]) => [symbol, { ...item }]);
   }
 
+  onChange?: (symbol: string, holding: StockHolding | null) => Promise<void>;
+
   async set(symbol: string, holding: StockHolding | null): Promise<void> {
     if (!validSymbol(symbol)) throw new Error('无效的股票代码');
-    if (holding === null) delete this.values[symbol];
-    else {
-      const normalized = normalizeHoldings({ [symbol]: holding })[symbol];
-      if (!normalized) throw new Error('持仓股数和成本必须为大于 0 的数字');
-      this.values[symbol] = { ...normalized, updatedAt: new Date().toISOString() };
+    if (holding !== null && !normalizeHoldings({ [symbol]: holding })[symbol])
+      throw new Error('持仓股数和成本必须为大于 0 的数字');
+    if (this.onChange) return this.onChange(symbol, holding);
+    return this.apply({ [symbol]: holding });
+  }
+  async apply(positions: Record<string, StockHolding | null>) {
+    const next = { ...this.values };
+    for (const [symbol, holding] of Object.entries(positions)) {
+      if (!validSymbol(symbol)) throw new Error('无效的股票代码');
+      if (!holding) delete next[symbol];
+      else {
+        const normalized = normalizeHoldings({ [symbol]: holding })[symbol];
+        if (!normalized) throw new Error('持仓股数和成本必须为大于 0 的数字');
+        next[symbol] = { ...normalized, updatedAt: new Date().toISOString() };
+      }
     }
-    await this.state.update(HOLDINGS_KEY, this.values);
+    if (Object.keys(next).length > MAX_HOLDINGS) throw new Error('持仓数量超出上限');
+    await this.state.update(HOLDINGS_KEY, next);
+    this.values = next;
   }
 }
 

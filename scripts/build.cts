@@ -39,7 +39,7 @@ async function main() {
   await build({
     absWorkingDir: root,
     entryPoints: Object.fromEntries(
-      ['ai-analysis', 'chart', 'settings', 'temperature-chart', 'sector-board', 'event-calendar'].map((name) => [
+      ['ai-analysis', 'chart', 'settings', 'temperature-chart', 'sector-board', 'event-calendar', 'asset-ledger'].map((name) => [
         name,
         'src/webviews/' + name + '/index.ts'
       ])

@@ -193,8 +193,7 @@ const HELP = {
   'stockAlerts.rapid.enabled':
     '监测 A 股、港股和美股自选个股的急速攀升和急速下跌。只用常规交易时段的有效报价，约每 10 秒采样一次。与其他异动同时触发时合并提醒。',
   'stockAlerts.rapid.windowSeconds': '可设 10–300 秒。默认回看最近 60 秒，期间一旦超过阈值就提醒，无需等满一分钟。',
-  'stockAlerts.rapid.points':
-    '与窗口内先前最低或最高涨跌幅比较。默认严格超过 5 个百分点才提醒，例如从 -3% 到 +2.5% 为上升 5.5 个百分点。',
+  'stockAlerts.rapid.points': '与窗口内先前最低或最高涨跌幅比较。默认严格超过 5 个百分点才提醒，例如从 -3% 到 +2.5% 为上升 5.5 个百分点。',
   'stockAlerts.rapid.cooldownMinutes': '同一只股票同方向默认冷却 5 分钟。反向异动可立即提醒，冷却结束不补发。',
   'stockAlerts.limitEvents':
     '仅A股个股：涨停、跌停、涨停炸板、跌停炸板。按当日实际限价判断；开板须先观测到涨跌停，再离开限价。每类每天最多一次，重启不重复；关闭不影响7%提醒。',
@@ -519,9 +518,7 @@ class SettingsController {
                       value,
                       label: OPTIONS[key]?.[i] || (s.enumDescriptions || s.items?.enumDescriptions)?.[i] || value
                     }));
-          const options = modeMarket
-            ? allOptions.filter((option) => STATUS_DISPLAY_MODES.includes(option.value))
-            : allOptions;
+          const options = modeMarket ? allOptions.filter((option) => STATUS_DISPLAY_MODES.includes(option.value)) : allOptions;
           const currentMode = modeMarket ? this.read(key) : undefined;
           const savedMode = modeMarket ? this.read(`stocks.${modeMarket}StatusBarLastMode`) : undefined;
           const displayMode = modeMarket

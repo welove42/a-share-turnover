@@ -16,6 +16,7 @@ class BossKey {
   declare settings: any;
   declare alerts: any;
   declare ai: any;
+  declare assets: any;
   declare hidden: boolean;
   declare since: any;
   declare write: Promise<void>;
@@ -23,7 +24,7 @@ class BossKey {
 
   constructor(
     context,
-    { controller, stocks, news, charts, globals, funds, commodities, futures, sectors, reminders, settings, alerts, ai }
+    { controller, stocks, news, charts, globals, funds, commodities, futures, sectors, reminders, settings, alerts, ai, assets }
   ) {
     this.context = context;
     this.controller = controller;
@@ -39,6 +40,7 @@ class BossKey {
     this.settings = settings;
     this.alerts = alerts;
     this.ai = ai;
+    this.assets = assets;
     this.hidden = Boolean(context.globalState.get('bossKeyHidden', false));
     const saved = context.globalState.get('bossKeyHiddenSince');
     this.since = Number.isFinite(saved) ? saved : Date.now();
@@ -60,6 +62,7 @@ class BossKey {
     this.settings?.setHidden(hidden);
     this.alerts?.setHidden(hidden);
     this.ai?.setHidden(hidden);
+    this.assets?.setHidden(hidden);
     for (const item of [
       this.controller,
       this.stocks,

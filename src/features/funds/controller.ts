@@ -42,7 +42,7 @@ class FundsController {
   declare estimates: Map<any, any>;
   declare estimateNotes: Map<any, any>;
   declare estimateCached: Set<any>;
-  declare holdings: {};
+  declare holdings: Record<string, { shares: number; cost: number }>;
   declare holdingWrite: Promise<void>;
   declare emitter: vscode.EventEmitter<any>;
   declare onDidChangeTreeData: vscode.Event<any>;
@@ -530,7 +530,10 @@ class FundsController {
     const code = await this.chooseCode(element, '移出基金列表');
     if (code && !this.disposed) await this.saveSymbols(this.symbols.filter((item) => item !== code));
   }
+  onHoldingChange?: (code: string, position: { shares: number; cost: number } | null) => Promise<void>;
   saveHolding(code, position) {
+    if (this.onHoldingChange && !this.disposed && this.enabled && this.symbols.includes(code))
+      return this.onHoldingChange(code, position === null ? null : holdingPosition(position));
     const next = position === null ? null : holdingPosition(position);
     const write = this.holdingWrite
       .catch(() => {})
@@ -552,20 +555,19 @@ class FundsController {
     this.holdingWrite = write;
     return write;
   }
-  /** Apply a ledger position even when the fund is hidden or no longer watched. */
-  syncHoldingFromLedger(code, position) {
-    const next = position === null ? null : holdingPosition(position);
+  /** Apply all affected fund balances in one write, including hidden and removed funds. */
+  applyLedgerHoldings(positions: Record<string, { shares: number; cost: number } | null>) {
     const write = this.holdingWrite
       .catch(() => {})
       .then(async () => {
-        if (this.disposed) return;
+        if (this.disposed) throw new Error('基金视图已关闭');
         await this.positionSync.reconcile();
-        if (this.disposed) return;
         const holdings = this.readHoldings();
-        if (next === null) delete holdings[code];
-        else holdings[code] = next;
+        for (const [code, position] of Object.entries(positions)) {
+          if (position === null) delete holdings[code];
+          else holdings[code] = holdingPosition(position);
+        }
         await this.context.globalState.update('fundHoldings', holdings);
-        this.holdings = holdings;
         await this.positionSync.reconcile();
         this.holdings = this.readHoldings();
         this.publish();
@@ -575,6 +577,9 @@ class FundsController {
   }
   private readHoldings() {
     return readPositions(this.context.globalState.get('fundHoldings', {}));
+  }
+  holdingWasCleared(code: string) {
+    return this.positionSync.wasCleared(code);
   }
   async restoreSyncedHoldings(): Promise<void> {
     if (this.disposed) return;
@@ -629,7 +634,13 @@ class FundsController {
   }
   async clearHolding(element) {
     const code = await this.chooseCode(element, '清除基金持仓（保留关注）');
-    if (code && !this.disposed) return this.saveHolding(code, null);
+    if (code && !this.disposed) {
+      try {
+        await this.saveHolding(code, null);
+      } catch (error) {
+        void privateUI.showErrorMessage(error.message || '基金持仓清除失败');
+      }
+    }
   }
   async open(element) {
     const code = await this.chooseCode(element, '查看基金详情');

@@ -579,7 +579,8 @@ class WatchlistController {
       pending = this.pendingDisplay(element.symbol),
       stale = !!pending || this.stale(element.symbol),
       holding = this.holdings.get(element.symbol),
-      metrics = holding && q ? holdingMetrics(holding, q) : null;
+      quote = holding && this.holdingQuote(element.symbol),
+      metrics = holding && quote ? holdingMetrics(holding, quote) : null;
     const label = pending
       ? `${pending.percent.padStart(7)}   ${pending.price.padStart(8)}   [${pending.name}]`
       : q
@@ -643,7 +644,8 @@ class WatchlistController {
   private tooltip(symbol, pending: ReturnType<WatchlistController['pendingDisplay']>) {
     const q = this.quotes.get(symbol),
       holding = this.holdings.get(symbol),
-      metrics = holding && q ? holdingMetrics(holding, q) : null,
+      quote = holding && this.holdingQuote(symbol),
+      metrics = holding && quote ? holdingMetrics(holding, quote) : null,
       tip = new vscode.MarkdownString();
     tip.isTrusted = false;
     tip.supportHtml = false;
@@ -1172,6 +1174,12 @@ class WatchlistController {
       )
     );
   }
+  holdingQuote(symbol: string) {
+    const q = this.quotes.get(symbol);
+    if (!q || this.pendingQuote(symbol)) return;
+    const stale = this.statusStale(symbol, this.isLatestClose(symbol));
+    return { ...q, delta: stale || q.date !== this.clock().date ? null : q.delta, stale };
+  }
   /** 设置当前 A 股的股数和单位成本。持仓不会随移出自选而删除。 */
   async editHolding(element) {
     if (this.disposed || this.hidden) return;
@@ -1224,15 +1232,19 @@ class WatchlistController {
     if (this.disposed || this.hidden) return;
     const symbol = typeof element === 'string' ? normalizeSymbol(element) : element?.symbol;
     if (!symbol || !this.holdings.get(symbol)) return;
-    await this.holdings.set(symbol, null);
-    this.publish(true);
+    try {
+      await this.holdings.set(symbol, null);
+      this.publish(true);
+    } catch (error) {
+      void privateUI.showErrorMessage(error.message || '持仓清除失败');
+    }
   }
   async showHoldings() {
     if (this.disposed || this.hidden) return;
     const entries = this.config.symbols
       .map((symbol) => {
         const holding = this.holdings.get(symbol),
-          quote = this.quotes.get(symbol),
+          quote = this.holdingQuote(symbol),
           metrics = holding && quote ? holdingMetrics(holding, quote) : null;
         if (!holding) return null;
         return {

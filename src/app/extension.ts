@@ -132,7 +132,8 @@ async function activate(context) {
     reminders,
     settings,
     alerts,
-    ai
+    ai,
+    assets
   });
   const bind = (command, callback) =>
     vscode.commands.registerCommand(command, (...args) => (bossKey.hidden ? undefined : callback(...args)));
@@ -241,8 +242,8 @@ async function activate(context) {
     futuresCatalogV1: () => futures.restoreSyncedCatalog(),
     chartIndicator: () => charts.restoreSyncedPreferences(),
     usDisplayMode: () => stocks.overseas.restoreSyncedPreferences(),
-    fundHoldings: () => funds.restoreSyncedHoldings(),
-    fundHoldingsCloudV1: () => funds.restoreSyncedHoldings()
+    fundHoldings: () => assets.reconcileFunds(),
+    fundHoldingsCloudV1: () => assets.reconcileFunds()
   });
   controller.start();
   stocks.start();

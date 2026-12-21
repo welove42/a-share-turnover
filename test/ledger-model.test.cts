@@ -126,10 +126,13 @@ test('导入导出、坏数据清洗和导入失败原子性', async () => {
     ledger.all().map((item) => item.id),
     ['b1']
   );
-  await ledger.replace({ version: 1, transactions: [buy('b2', '2026-01-03', 5, 8), { bad: true }] });
+  await assert.rejects(
+    ledger.replace({ version: 1, transactions: [buy('b2', '2026-01-03', 5, 8), { bad: true }] }),
+    /资产类型/
+  );
   assert.deepEqual(
     ledger.all().map((item) => item.id),
-    ['b2']
+    ['b1']
   );
   assert.ok(h.store.has(LEDGER_KEY));
 });

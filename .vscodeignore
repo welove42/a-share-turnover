@@ -1,6 +1,7 @@
 .vscode/**
 .github/**
 artifacts/**
+outputs/**
 docs/**
 !docs/USER_GUIDE.zh-CN.md
 test/**

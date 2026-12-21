@@ -54,6 +54,9 @@ class HoldingsSync {
     private now = Date.now
   ) {}
 
+  wasCleared(code: string): boolean {
+    return readRecords(this.state.get(LOCAL_REVISIONS_KEY))[code]?.position === null;
+  }
   reconcile(): Promise<void> {
     const write = this.queue
       .catch(() => {})
