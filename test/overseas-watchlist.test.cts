@@ -182,3 +182,69 @@ test('港美股刷新合并并发请求、按10秒限频并在取消后忽略迟
     c.dispose();
   }
 });
+
+test('港股 2026/2027 休市和半日市：竞价仍刷新报价但不产生盘中提醒', () => {
+  const at = (date, time) => localClock(new Date(date + 'T' + time + ':00+08:00'), 'hk');
+  for (const date of ['2026-12-24', '2026-12-31', '2027-02-05', '2027-12-24', '2027-12-31']) {
+    assert.equal(at(date, '11:59').polling, true, date);
+    assert.equal(at(date, '12:09').quotePolling, true, date);
+    assert.equal(at(date, '12:09').polling, false, date);
+    assert.equal(at(date, '12:10').quotePolling, false, date);
+    assert.equal(at(date, '13:05').quotePolling, false, date);
+  }
+  for (const date of ['2026-12-25', '2027-01-01', '2027-02-08', '2027-05-13', '2027-12-27', '2027-01-02']) {
+    assert.equal(at(date, '10:00').closedDay, true, date);
+    assert.equal(at(date, '10:00').quotePolling, false, date);
+    assert.equal(at(date, '13:05').quotePolling, false, date);
+  }
+  assert.equal(at('2026-12-28', '12:09').quotePolling, false);
+  assert.equal(at('2026-12-28', '13:05').polling, true);
+  assert.equal(at('2026-12-28', '16:09').quotePolling, true);
+  assert.equal(at('2026-12-28', '16:10').quotePolling, false);
+  assert.equal(at('2027-01-04', '09:30').polling, true);
+});
+
+test('港股半日市最后竞价后只自动确认一次，下午不误标同日行情为过期', async () => {
+  const h = harness({ 'aShareTurnover.stocks.hkSymbols': ['hk00700'] });
+  const { WatchlistController } = h.load('../dist/features/watchlist/controller.js');
+  let time = new Date('2026-12-24T12:09:00+08:00'), count = 0;
+  const c = new WatchlistController(h.context, {
+    now: () => time,
+    provider: { load: async () => ({ quotes: new Map(), errors: new Map() }) }
+  });
+  let finishAuction;
+  c.overseas.request = async () => {
+    count++;
+    if (count === 1) return new Promise((resolve) => { finishAuction = resolve; });
+    return line('hk00700', '00700', '2026-12-24 12:10:00');
+  };
+  const tick = async (at) => {
+    time = new Date(at + '+08:00');
+    c.overseas.tick();
+    await c.overseas.inflight.hk;
+  };
+  try {
+    c.overseas.tick();
+    const auction = c.overseas.inflight.hk;
+    assert.equal(count, 1);
+    // 收盘边界遇到前一请求在途，不能吞掉最终确认，也不能并发请求。
+    time = new Date('2026-12-24T12:10:00+08:00');
+    c.overseas.tick();
+    assert.equal(count, 1);
+    finishAuction(line('hk00700', '00700', '2026-12-24 12:09:00'));
+    await auction;
+    await tick('2026-12-24T12:10:10');
+    assert.equal(count, 2);
+    await tick('2026-12-24T12:10:20');
+    await tick('2026-12-24T12:11:50');
+    await tick('2026-12-24T13:05:00');
+    assert.equal(count, 2);
+    assert.equal(c.overseas.quotes.get('hk00700').timestamp, '20261224121000');
+    assert.equal(c.overseas.stale('hk00700'), false);
+    await tick('2026-12-25T10:00:00');
+    await tick('2027-01-01T10:00:00');
+    assert.equal(count, 2);
+  } finally {
+    c.dispose();
+  }
+});

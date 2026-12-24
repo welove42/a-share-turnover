@@ -95,7 +95,7 @@ function event(
     zone,
     when: zonedTime(date, time, zone),
     detail,
-    source: data.SOURCES[type],
+    source: type === 'hkHoliday' && date.startsWith('2027-') ? data.SOURCES.hkHoliday2027 : data.SOURCES[type],
     ...extra
   };
 }

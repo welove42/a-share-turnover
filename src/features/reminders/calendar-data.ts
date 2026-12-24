@@ -6,6 +6,8 @@ const SOURCES = {
   cnHoliday: 'https://www.sse.com.cn/disclosure/announcement/general/c/c_20251222_10802507.shtml',
   hkHoliday:
     'https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2025/ce_SEHK_CT_075_2025.pdf',
+  hkHoliday2027:
+    'https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2026/cc_SEHK_CT_077_2026.pdf',
   usHoliday: 'https://www.nyse.com/trade/hours-calendars',
   nonfarm: 'https://www.bls.gov/schedule/news_release/empsit.htm',
   cpi: 'https://www.bls.gov/schedule/news_release/cpi.htm'
@@ -69,6 +71,7 @@ const CN = [
   ['中秋', '2026-09-25', '2026-09-27', '2026-09-28'],
   ['国庆', '2026-10-01', '2026-10-07', '2026-10-08']
 ];
+// 2027 香港证券市场假期：HKEX CT/077/26（2026-06-01）。
 const HK = [
   ['元旦', '2026-01-01'],
   ['春节', '2026-02-17', '2026-02-19'],
@@ -81,12 +84,27 @@ const HK = [
   ['特区成立纪念日', '2026-07-01'],
   ['国庆', '2026-10-01'],
   ['重阳翌日', '2026-10-19'],
-  ['圣诞节', '2026-12-25']
+  ['圣诞节', '2026-12-25'],
+  ['元旦', '2027-01-01'],
+  ['春节', '2027-02-08', '2027-02-09'],
+  ['耶稣受难日', '2027-03-26'],
+  ['复活节星期一', '2027-03-29'],
+  ['清明节', '2027-04-05'],
+  ['佛诞', '2027-05-13'],
+  ['端午', '2027-06-09'],
+  ['特区成立纪念日', '2027-07-01'],
+  ['中秋节翌日', '2027-09-16'],
+  ['国庆', '2027-10-01'],
+  ['重阳节', '2027-10-08'],
+  ['圣诞节后首个周日补假', '2027-12-27']
 ];
 const HK_HALF = [
   ['农历新年前夕', '2026-02-16'],
   ['圣诞节前夕', '2026-12-24'],
-  ['新年前夕', '2026-12-31']
+  ['新年前夕', '2026-12-31'],
+  ['农历新年前夕', '2027-02-05'],
+  ['圣诞节前夕', '2027-12-24'],
+  ['新年前夕', '2027-12-31']
 ];
 const US = [
   ['元旦', '2026-01-01'],
