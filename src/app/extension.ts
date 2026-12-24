@@ -51,7 +51,7 @@ async function activate(context) {
   const futures = new FuturesController(context, { log: (message) => controller.log(message) });
   const sectors = new SectorsController(context);
   const reminders = new ReminderController(context);
-  const alerts = new StockAlerts(context, stocks);
+  const alerts = new StockAlerts(context, stocks, { openSettings: () => settings.open('risk') });
   const ai = new AiAnalysisController(context, {
     interests,
     stocks,

@@ -1,5 +1,15 @@
 import * as vscode from 'vscode';
 import * as privateUI from '../../core/ui/privacy';
+import { PriceAlertEditor } from './price-alert-editor';
+import {
+  alertMatches,
+  describeCondition,
+  conditions,
+  sameRule,
+  type AlertContext,
+  type PriceAlertRule
+} from '../../shared/price-alerts';
+export type { PriceAlertRule } from '../../shared/price-alerts';
 import type { StockQuote } from '../../shared/types';
 import { stockSession, timeToMinute } from '../turnover/market';
 import { localClock, parseOverseasQuotes } from './overseas/controller';
@@ -13,19 +23,11 @@ const MEMBERSHIP_KEYS = ['stocks.symbols', 'stocks.hkSymbols', 'stocks.usSymbols
 type AlertMembership = { a: string[]; hk: string[]; us: string[] };
 type Market = keyof AlertMembership;
 
-/** User-defined per-symbol thresholds. Empty fields are represented by undefined. */
-export interface PriceAlertRule {
-  upper?: number;
-  lower?: number;
-  rise?: number;
-  fall?: number;
-}
-
 type PriceAlertRules = Record<string, PriceAlertRule>;
 
 function validRule(value: unknown): value is PriceAlertRule {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return ['upper', 'lower', 'rise', 'fall'].every((key) => {
+  return conditions.every((key) => {
     const item = (value as any)[key];
     return item === undefined || (typeof item === 'number' && Number.isFinite(item) && item > 0);
   });
@@ -38,7 +40,7 @@ function readRules(context): PriceAlertRules {
   for (const [symbol, value] of Object.entries(saved))
     if (/^(sh|sz|bj|hk|us)[\w.:-]+$/i.test(symbol) && validRule(value)) {
       const rule: PriceAlertRule = {};
-      for (const key of ['upper', 'lower', 'rise', 'fall'] as const) {
+      for (const key of conditions) {
         const number = (value as any)[key];
         if (number !== undefined) rule[key] = number;
       }
@@ -47,8 +49,11 @@ function readRules(context): PriceAlertRules {
   return result;
 }
 
+function priceUnit(market: Market, symbol: string) {
+  return market === 'a' ? (isMainlandIndex(symbol) ? '点' : '元') : market === 'hk' ? '港元' : '美元';
+}
 function priceAlertMessage(q, market: Market, labels: string[]) {
-  const currency = { a: '元', hk: '港元', us: '美元' }[market];
+  const currency = priceUnit(market, q.symbol);
   const price = q.priceText || (Number.isFinite(q.price) ? q.price.toFixed(market === 'a' ? 2 : 3) : '—');
   return `${q.name}（${q.symbol}）${labels.join('、')}，现价 ${price} ${currency}（${percentText(q.percent)}）`;
 }
@@ -84,8 +89,11 @@ class StockAlerts {
   declare disposed: boolean | undefined;
   private rules: PriceAlertRules;
   private rulesWrite: Promise<void>;
+  private readonly editors = new Map<string, PriceAlertEditor>();
+  private readonly openSettings: () => void;
 
-  constructor(context, stocks, { now = () => new Date() } = {}) {
+  constructor(context, stocks, { now = () => new Date(), openSettings = () => {} } = {}) {
+    this.openSettings = openSettings;
     this.context = context;
     this.stocks = stocks;
     this.now = now;
@@ -98,6 +106,7 @@ class StockAlerts {
     this.membership = this.readMembership();
     this.options = this.readOptions();
     this.pauseListener = stocks.onDidChangePause?.(() => {
+      this.refreshEditors();
       this.abort?.abort();
       this.limits.clear();
       this.rapid.reset(this.now().getTime());
@@ -116,6 +125,7 @@ class StockAlerts {
         this.limits.clear();
       }
       if (MEMBERSHIP_KEYS.some((key) => e.affectsConfiguration(`aShareTurnover.${key}`))) this.reconcileMembership();
+      this.refreshEditors();
     });
   }
   private readOptions() {
@@ -155,24 +165,93 @@ class StockAlerts {
     this.abort?.abort();
     this.last = -Infinity;
   }
-  private async saveRule(symbol: string, next: PriceAlertRule) {
+  private async saveRule(symbol: string, market: Market, next: PriceAlertRule, previous: PriceAlertRule) {
     const write = this.rulesWrite
       .catch(() => {})
       .then(async () => {
-        const snapshot = { ...this.rules };
+        this.reconcileMembership();
+        if (this.disposed || this.hidden || !this.membership[market].includes(symbol))
+          throw new Error('自选已变更，请重新打开提醒设置。');
+        const snapshot = readRules(this.context);
+        if (!sameRule(snapshot[symbol] || {}, previous)) {
+          this.rules = snapshot;
+          throw new Error('这只股票的提醒已在其他窗口修改，请关闭页面后重新打开。');
+        }
         if (Object.keys(next).length) snapshot[symbol] = next;
         else delete snapshot[symbol];
-        await this.context.globalState.update(PRICE_KEY, snapshot);
+        try {
+          await this.context.globalState.update(PRICE_KEY, snapshot);
+        } catch {
+          throw new Error('保存失败，原规则已保留。请重试。');
+        }
         this.rules = snapshot;
       });
     this.rulesWrite = write;
-    try {
-      await write;
-      return !this.disposed && !this.hidden;
-    } catch {
-      void privateUI.showErrorMessage('价格提醒保存失败，原规则已保留。');
-      return false;
-    }
+    return write;
+  }
+  private editorContext(symbol: string, market: Market): AlertContext {
+    const source = market === 'a' ? this.stocks : this.stocks.overseas;
+    // Match check() exactly: extended US quotes are not used for alerts.
+    const q: StockQuote | undefined = source.quotes.get(symbol);
+    const clock = this.clock(market);
+    const available = this.membership[market].includes(symbol);
+    const time = q?.timestamp;
+    const validTime =
+      !!time &&
+      /^\d{8}(?:[01]\d|2[0-3])[0-5]\d[0-5]\d$/.test(time) &&
+      time.slice(0, 8) === q?.date?.replaceAll('-', '');
+    const cached = !!q && (!!q.cached || !!source.cached?.has(symbol) || !!source.errors?.has(symbol));
+    const previous = market === 'a' ? this.stocks.alertReference?.(symbol) : undefined;
+    const quote =
+      available && previous
+        ? {
+            price: Number(previous),
+            priceText: previous,
+            previousClose: Number(previous),
+            percent: null,
+            time: '昨收参考 · 等待今日行情',
+            fresh: false,
+            cached: false,
+            referenceOnly: true
+          }
+        : available &&
+            previous === undefined &&
+            q &&
+            validTime &&
+            typeof q.price === 'number' &&
+            q.price > 0 &&
+            Number.isFinite(q.price)
+          ? {
+              price: q.price,
+              priceText: Number(q.priceText) === q.price ? q.priceText : String(q.price),
+              previousClose: typeof q.previousClose === 'number' && q.previousClose > 0 ? q.previousClose : null,
+              percent: Number.isFinite(q.percent) ? q.percent : null,
+              time: q.date + ' ' + time.slice(8, 10) + ':' + time.slice(10, 12) + ':' + time.slice(12, 14),
+              fresh: !this.stocks.paused && !cached && !source.stale(symbol) && this.fresh(q, market, clock),
+              referenceOnly: false,
+              cached: cached || clock.date !== q.date
+            }
+          : null;
+    return {
+      symbol,
+      market,
+      name: q?.name || symbol,
+      available,
+      quote,
+      colors: this.stocks.config.colors,
+      unit: priceUnit(market, symbol),
+      sent: conditions.filter((key) => this.sent[symbol + ':price-' + key] === clock.date),
+      paused: !!this.stocks.paused,
+      mode: this.mode(),
+      polling: clock.polling
+    };
+  }
+  private refreshEditors() {
+    for (const editor of this.editors.values()) editor.refresh();
+  }
+  private closeEditors() {
+    for (const editor of this.editors.values()) editor.dispose();
+    this.editors.clear();
   }
   private ruleFor(symbol: string): PriceAlertRule | undefined {
     return this.rules[symbol];
@@ -188,34 +267,35 @@ class StockAlerts {
   /** Configure thresholds for one stock from the tree context menu or command palette. */
   async configure(element?: { symbol?: string; kind?: string; market?: Market } | string) {
     if (this.disposed || this.hidden) return;
+    this.reconcileMembership();
     let symbol = typeof element === 'string' ? element : element?.symbol;
     let market: Market | undefined = typeof element === 'object' ? element?.market : undefined;
     if (!market && typeof element === 'object' && element?.kind === 'stock') market = 'a';
+    if (symbol && typeof symbol !== 'string') return;
     if (!market && symbol)
       market = symbol.toLowerCase().startsWith('hk') ? 'hk' : symbol.toLowerCase().startsWith('us') ? 'us' : 'a';
-    const entries: Array<{ label: string; description: string; symbol: string; market: Market }> = [];
+    this.rules = readRules(this.context);
+    const entries: Array<{ label: string; description: string; symbol: string; market: Market; detail?: string }> = [];
     if (!symbol) {
-      for (const current of this.membership.a)
-        entries.push({
-          label: this.stocks.quotes.get(current)?.name || current,
-          description: `A股 · ${current}`,
-          symbol: current,
-          market: 'a'
-        });
-      for (const current of this.membership.hk)
-        entries.push({
-          label: this.stocks.overseas.quotes.get(current)?.name || current,
-          description: `港股 · ${current}`,
-          symbol: current,
-          market: 'hk'
-        });
-      for (const current of this.membership.us)
-        entries.push({
-          label: this.stocks.overseas.quotes.get(current)?.name || current,
-          description: `美股 · ${current}`,
-          symbol: current,
-          market: 'us'
-        });
+      for (const group of ['a', 'hk', 'us'] as const) {
+        const source = group === 'a' ? this.stocks : this.stocks.overseas;
+        for (const current of this.membership[group]) {
+          const rule = this.rules[current];
+          const detail =
+            rule &&
+            conditions
+              .filter((k) => rule[k] !== undefined)
+              .map((k) => describeCondition(k, rule[k]!, priceUnit(group, current)))
+              .join(' · ');
+          entries.push({
+            label: source.quotes.get(current)?.name || current,
+            description: { a: 'A 股', hk: '港股', us: '美股' }[group] + ' · ' + current,
+            symbol: current,
+            market: group,
+            detail
+          });
+        }
+      }
       if (!entries.length) {
         void vscode.window.showInformationMessage('还没有自选股，请先添加后再设置价格提醒。');
         return;
@@ -228,63 +308,34 @@ class StockAlerts {
       if (!selected) return;
       ({ symbol, market } = selected);
     }
-    if (!symbol || !market || !this.membership[market].includes(symbol)) return;
-    const name = market === 'a' ? this.stocks.quotes.get(symbol)?.name : this.stocks.overseas.quotes.get(symbol)?.name;
-    const current = this.rules[symbol] || {};
-    const action = await privateUI.showQuickPick(
-      [
-        { label: '设置 / 修改提醒', action: 'set' },
-        { label: '清除这只股票的提醒', action: 'clear' }
-      ],
-      { title: `${name || symbol}（${symbol}）的价格提醒` }
-    );
-    if (!action) return;
-    if (action.action === 'clear') {
-      if (this.rules[symbol]) {
-        if (!(await this.saveRule(symbol, {}))) return;
-        void vscode.window.showInformationMessage(`已清除 ${name || symbol} 的价格提醒。`);
-      }
+    if (
+      this.disposed ||
+      this.hidden ||
+      !symbol ||
+      !market ||
+      !['a', 'hk', 'us'].includes(market) ||
+      !this.membership[market].includes(symbol)
+    )
+      return;
+    const id = symbol,
+      target = market;
+    const opened = this.editors.get(id);
+    if (opened) {
+      opened.reveal();
       return;
     }
-    const cancelled = Symbol('cancelled');
-    const ask = async (label: string, value: number | undefined, validator: (value: number) => boolean) => {
-      const answer = await privateUI.showInputBox({
-        title: `${name || symbol} · ${label}`,
-        prompt: '留空表示不设置。仅在有效交易时段、收到新鲜行情时提醒。',
-        value: value === undefined ? '' : String(value),
-        placeHolder: '留空表示不设置',
-        validateInput: (text) => {
-          if (!text.trim()) return undefined;
-          const number = Number(text.trim());
-          return Number.isFinite(number) && validator(number) ? undefined : '请输入大于 0 的有效数值。';
-        }
-      });
-      if (answer === undefined) return cancelled;
-      if (!answer.trim()) return undefined;
-      return Number(answer.trim());
-    };
-    const upper = await ask('到价上限', current.upper, (value) => value > 0);
-    if (upper === cancelled) return;
-    const lower = await ask('到价下限', current.lower, (value) => value > 0);
-    if (lower === cancelled) return;
-    const rise = await ask('日涨幅达到（百分点）', current.rise, (value) => value > 0 && value <= 1000);
-    if (rise === cancelled) return;
-    const fall = await ask('日跌幅达到（百分点）', current.fall, (value) => value > 0 && value <= 1000);
-    if (fall === cancelled) return;
-    if (this.disposed || this.hidden) return;
-    if (upper !== undefined && lower !== undefined && upper <= lower) {
-      void privateUI.showErrorMessage('到价上限必须高于到价下限。');
-      return;
-    }
-    const next: PriceAlertRule = {};
-    if (upper !== undefined) next.upper = upper;
-    if (lower !== undefined) next.lower = lower;
-    if (rise !== undefined) next.rise = rise;
-    if (fall !== undefined) next.fall = fall;
-    if (!(await this.saveRule(symbol, next))) return;
-    void vscode.window.showInformationMessage(
-      Object.keys(next).length ? `已保存 ${name || symbol} 的价格提醒。` : `已清除 ${name || symbol} 的价格提醒。`
+    const editor = new PriceAlertEditor(
+      this.context.extensionUri,
+      {
+        context: () => this.editorContext(id, target),
+        current: () => this.rules[id] || {},
+        save: (value, previous) => this.saveRule(id, target, value, previous),
+        settings: this.openSettings,
+        resume: () => this.stocks.togglePause()
+      },
+      () => this.editors.delete(id)
     );
+    this.editors.set(id, editor);
   }
   mode() {
     return vscode.workspace.getConfiguration('aShareTurnover').get('stockAlerts.mode', 'whenVisible');
@@ -352,21 +403,15 @@ class StockAlerts {
       if (threshold) this.sent[key] = q.date;
       const rule = this.ruleFor(q.symbol);
       const priceEvents: string[] = [];
-      const triggerPrice = (name: 'upper' | 'lower' | 'rise' | 'fall', matched: boolean, label: string) => {
-        const key = `${q.symbol}:price-${name}`;
-        if (matched && this.sent[key] !== q.date) {
-          this.sent[key] = q.date;
-          priceEvents.push(label);
-        }
-      };
       if (rule) {
-        const price = Number.isFinite(q.price) ? q.price : undefined;
-        if (price !== undefined) {
-          triggerPrice('upper', rule.upper !== undefined && price >= rule.upper, `到价达到上限 ${rule.upper}`);
-          triggerPrice('lower', rule.lower !== undefined && price <= rule.lower, `到价达到下限 ${rule.lower}`);
+        for (const name of conditions) {
+          const target = rule[name],
+            sentKey = q.symbol + ':price-' + name;
+          if (target === undefined || this.sent[sentKey] === q.date || !alertMatches(name, target, q.price, q.percent))
+            continue;
+          this.sent[sentKey] = q.date;
+          priceEvents.push(describeCondition(name, target, priceUnit(market, q.symbol)));
         }
-        triggerPrice('rise', rule.rise !== undefined && q.percent >= rule.rise, `日涨幅达到 ${rule.rise}%`);
-        triggerPrice('fall', rule.fall !== undefined && q.percent <= -rule.fall, `日跌幅达到 ${rule.fall}%`);
       }
       let move = this.options.enabled ? this.rapid.observe(q, market, clock, now.getTime(), this.options) : undefined;
       if (move) {
@@ -406,6 +451,7 @@ class StockAlerts {
     this.reconcileMembership();
     if (!this.allowed()) {
       this.clearSamples();
+      this.refreshEditors();
       return;
     }
     if (!this.hidden) {
@@ -420,6 +466,7 @@ class StockAlerts {
         }
         this.check(quotes, market);
       }
+      this.refreshEditors();
       return;
     }
     // "Always" explicitly opts into monitoring even while the rest of the UI is hidden.
@@ -470,6 +517,7 @@ class StockAlerts {
   }
   setHidden(hidden) {
     this.hidden = hidden;
+    if (hidden) this.closeEditors();
     if (this.mode() !== 'always') {
       this.limits.clear();
       this.rapid.reset(this.now().getTime());
@@ -479,6 +527,7 @@ class StockAlerts {
   }
   dispose() {
     this.disposed = true;
+    this.closeEditors();
     clearInterval(this.timer);
     this.abort?.abort();
     this.listener.dispose();

@@ -605,6 +605,12 @@ class WatchlistController {
     if (!pending) this.insights.decorate(item, q, 'a', stale);
     return this.activity.decorate(item, element);
   }
+  /** Alerts may use a confirmed previous close as a reference for a fixed target. */
+  alertReference(symbol: string) {
+    const pending = this.pendingDisplay(symbol);
+    if (!pending) return undefined;
+    return pending.state === 'reset' && Number(pending.price) > 0 ? pending.price : null;
+  }
   private pendingDisplay(symbol: string) {
     const state = this.pendingQuote(symbol);
     if (!state) return;
