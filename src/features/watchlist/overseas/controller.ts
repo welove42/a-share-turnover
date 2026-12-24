@@ -16,6 +16,7 @@ import {
   validExtended
 } from './extended-session';
 import { shiftUsDate, usMarketDay } from './us-calendar';
+import { hkClock, hkClosingConfirmation } from './hk-calendar';
 import { quoteVolume } from '../insights-data';
 
 interface OverseasPick extends vscode.QuickPickItem {
@@ -141,38 +142,7 @@ function parseOverseasQuotes(text, market, symbols) {
   return { quotes, errors };
 }
 function localClock(now, market) {
-  if (market === 'us') return usClock(now);
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: market === 'hk' ? 'Asia/Hong_Kong' : 'America/New_York',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-      weekday: 'short'
-    })
-      .formatToParts(now)
-      .map((p) => [p.type, p.value])
-  );
-  const minute = Number(parts.hour) * 60 + Number(parts.minute),
-    weekday = parts.weekday !== 'Sat' && parts.weekday !== 'Sun';
-  const polling =
-    weekday &&
-    (market === 'hk'
-      ? (minute >= 570 && minute < 720) || (minute >= 780 && minute < 960)
-      : minute >= 570 && minute < 960);
-  return {
-    date: `${parts.year}-${parts.month}-${parts.day}`,
-    tradingDate: `${parts.year}-${parts.month}-${parts.day}`,
-    calendarCovered: true,
-    earlyClose: false,
-    minute,
-    polling,
-    quotePolling: polling,
-    phase: polling ? 'regular' : 'closed'
-  };
+  return market === 'us' ? usClock(now) : hkClock(now);
 }
 class OverseasWatchlist {
   declare parent: any;
@@ -795,8 +765,11 @@ class OverseasWatchlist {
       const staleLabel =
         q && display?.stale && !/未更新|缓存|历史|休市|较早|获取失败|暂无|待确认/.test(description) ? ' · 未更新' : '';
       const usStatusClock = market === 'us' && this.usDisplayMode === 'auto' ? usClock(this.parent.now()) : null;
+      const hkStatusClock = market === 'hk' ? hkClock(this.parent.now()) : null;
       const closedLabel =
-        usStatusClock?.phase === 'closed' && !unconfirmedUsNight(usStatusClock) && !description.includes('休市')
+        ((usStatusClock?.phase === 'closed' && !unconfirmedUsNight(usStatusClock)) ||
+          (hkStatusClock && (hkStatusClock.closedDay || hkStatusClock.minute >= hkStatusClock.closeMinute))) &&
+        !description.includes('休市')
           ? ' · 休市'
           : '';
       const text = !symbol
@@ -893,7 +866,14 @@ class OverseasWatchlist {
     const q = this.quotes.get(symbol),
       clock = localClock(this.parent.now(), symbol.slice(0, 2));
     if (!q || this.cached.has(symbol) || this.errors.has(symbol) || q.date !== clock.date) return true;
-    return clock.polling && clock.minute - timeToMinute(q.timestamp.slice(8, 12)) > 2;
+    const quoteMinute = timeToMinute(q.timestamp.slice(8, 12));
+    if (symbol.startsWith('hk')) {
+      const hk = hkClock(this.parent.now());
+      // 盘后不使用盘中两分钟时效；若只取得持续交易结束前的报价，仍提示核对。
+      if (!hk.closedDay && hk.minute >= hk.closeMinute) return quoteMinute < hk.continuousEnd;
+      return hk.quotePolling && hk.minute - quoteMinute > 2;
+    }
+    return clock.polling && clock.minute - quoteMinute > 2;
   }
   publish(m, advance = false) {
     if (this.parent.hidden || this.parent.disposed) return;
@@ -935,8 +915,9 @@ class OverseasWatchlist {
         if (boundary) this.overnightSchedule.clear();
       }
       // 休市跨日期只更新显示，普通或提前收盘后各最多确认一次。
-      const closingConfirmation = m === 'us' && usClosingConfirmation(clock);
-      const boundaryFetch = boundary && (clock.phase !== 'closed' || closingConfirmation);
+      const closingConfirmation =
+        m === 'us' ? usClosingConfirmation(clock) : hkClosingConfirmation(hkClock(this.parent.now()), this.last.hk);
+      const boundaryFetch = m === 'us' ? boundary && (clock.phase !== 'closed' || closingConfirmation) : closingConfirmation;
       const pollingDue =
         (m !== 'us' || clock.phase !== 'closed') &&
         (clock.quotePolling ?? clock.polling) &&
@@ -1001,6 +982,11 @@ class OverseasWatchlist {
       )
     )
       return;
+    if (m === 'hk' && !force && !options.fromTick) {
+      const hk = hkClock(this.parent.now());
+      if (!hk.quotePolling && !hkClosingConfirmation(hk, this.last.hk) && symbols.every((s) => this.quotes.has(s)))
+        return;
+    }
     const abort = (this.abort[m] = new AbortController());
     this.last[m] = this.parent.now().getTime();
     this.inflight[m] = (async () => {

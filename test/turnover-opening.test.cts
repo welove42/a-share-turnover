@@ -29,9 +29,10 @@ test('成交额从09:25开始轮询，常规交易时段与温度仍从09:30开�
     assert.equal(clock.phase, phase, time);
     if (time < '09:30:00') assert.equal(session(now).polling, false);
   }
-  for (const date of ['2026-10-24', '2026-10-25', '2026-10-01'])
+  for (const date of ['2026-10-24', '2026-10-25', '2026-10-01', '2027-01-01', '2027-01-02', '2027-01-03'])
     assert.equal(turnoverSession(new Date(`${date}T09:25:00+08:00`)).polling, false);
   assert.equal(turnoverSession(openingTime, ['2026-10-26']).polling, false);
+  assert.equal(turnoverSession(new Date('2027-01-04T09:25:00+08:00')).phase, 'opening');
 });
 
 test('09:25只发一次批量报价请求，精确读取两市累计额，不等待分钟曲线或历史', async () => {
